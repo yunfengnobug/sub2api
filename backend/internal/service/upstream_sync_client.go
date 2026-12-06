@@ -167,48 +167,6 @@ func (c *upstreamSyncClient) fetchPlaza(ctx context.Context, token string) (*ups
 	return &data, nil
 }
 
-// listModels 用某个上游 key 调 /v1/models，返回上游实际可用的模型 ID。
-//
-// 该接口是 OpenAI 兼容格式，不走统一包装，因此单独解析。
-func (c *upstreamSyncClient) listModels(ctx context.Context, apiKey string) ([]string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/v1/models", nil)
-	if err != nil {
-		return nil, fmt.Errorf("build models request: %w", err)
-	}
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Authorization", "Bearer "+apiKey)
-
-	resp, err := c.client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("request /v1/models: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	if err != nil {
-		return nil, fmt.Errorf("read /v1/models: %w", err)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("/v1/models returned HTTP %d: %s", resp.StatusCode, truncateForError(raw))
-	}
-
-	var payload struct {
-		Data []struct {
-			ID string `json:"id"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		return nil, fmt.Errorf("decode /v1/models: %w", err)
-	}
-	models := make([]string, 0, len(payload.Data))
-	for _, m := range payload.Data {
-		if id := strings.TrimSpace(m.ID); id != "" {
-			models = append(models, id)
-		}
-	}
-	return models, nil
-}
-
 // upstreamSyncAPIBaseURL 返回 OpenAI 兼容平台的 base_url（上游根域 + /v1）。
 func upstreamSyncAPIBaseURL(baseURL string) string {
 	trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/")
