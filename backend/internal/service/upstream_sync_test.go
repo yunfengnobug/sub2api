@@ -312,6 +312,59 @@ func TestBuildGroupItemWarnsOnUnverifiedPlatform(t *testing.T) {
 	}
 }
 
+// 定价缺失的模型绝不能写进渠道：0 价等于免费送。
+func TestUpstreamSyncPricingUsable(t *testing.T) {
+	usable := []*ChannelModelPricing{
+		{BillingMode: BillingModeToken, InputPrice: f64(2e-7)},
+		{BillingMode: BillingModeToken, OutputPrice: f64(1e-6)},
+		{BillingMode: BillingModeToken, Intervals: []PricingInterval{{MinTokens: 0, InputPrice: f64(1e-7)}}},
+		{BillingMode: BillingModePerRequest, PerRequestPrice: f64(0.05)},
+		{BillingMode: BillingModeImage, Intervals: []PricingInterval{{MinTokens: 0, PerRequestPrice: f64(0.04)}}},
+	}
+	for i, p := range usable {
+		if !upstreamSyncPricingUsable(p) {
+			t.Fatalf("用例 %d 应判定为可用: %+v", i, p)
+		}
+	}
+
+	unusable := []*ChannelModelPricing{
+		nil,
+		{},
+		{BillingMode: BillingModeToken},
+		{BillingMode: BillingModeToken, InputPrice: f64(0), OutputPrice: f64(0)},
+		{BillingMode: BillingModePerRequest},
+		{BillingMode: BillingModePerRequest, PerRequestPrice: f64(0)},
+		{BillingMode: BillingModeImage, PerRequestPrice: f64(0)},
+		{BillingMode: BillingModeToken, Intervals: []PricingInterval{{MinTokens: 0}}},
+	}
+	for i, p := range unusable {
+		if upstreamSyncPricingUsable(p) {
+			t.Fatalf("用例 %d 应判定为不可用: %+v", i, p)
+		}
+	}
+}
+
+func TestUpstreamSyncUnusablePricingModels(t *testing.T) {
+	models := []UpstreamSyncPlazaModel{
+		{Name: "zeta", Pricing: nil},
+		{Name: "alpha", Pricing: &ChannelModelPricing{BillingMode: BillingModeToken}},
+		{Name: "good", Pricing: &ChannelModelPricing{BillingMode: BillingModeToken, InputPrice: f64(1e-6)}},
+	}
+	got := upstreamSyncUnusablePricingModels(models)
+	if len(got) != 2 || got[0] != "alpha" || got[1] != "zeta" {
+		t.Fatalf("应返回升序的缺失模型名，实际 %v", got)
+	}
+
+	bundle := &upstreamSyncBundle{Models: models}
+	suffix := upstreamSyncSkippedPricingSuffix(bundle)
+	if !strings.Contains(suffix, "alpha") || !strings.Contains(suffix, "zeta") {
+		t.Fatalf("同步结果应列出缺失定价的模型: %q", suffix)
+	}
+	if got := upstreamSyncSkippedPricingSuffix(&upstreamSyncBundle{Models: models[2:]}); got != "" {
+		t.Fatalf("定价完整时不应有补充说明: %q", got)
+	}
+}
+
 // 上游 Cloudflare 会拦截无 User-Agent 的请求（error code 1010），
 // 同步创建的 api_key 账号必须带 UA 覆写，且两个平台都要有非空值。
 func TestUpstreamSyncAccountUserAgent(t *testing.T) {

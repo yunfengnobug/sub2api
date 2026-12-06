@@ -587,6 +587,11 @@ func buildGroupItem(
 			"%s 平台的转发参数尚未在生产实测，建议同步时开启冒烟验证",
 			upstreamSyncPlatformLabel(bundle.Group.Platform)))
 	}
+	if skipped := upstreamSyncUnusablePricingModels(bundle.Models); len(skipped) > 0 {
+		item.Warnings = append(item.Warnings, fmt.Sprintf(
+			"%d 个模型上游定价缺失，同步时不会写入渠道（避免 0 价免费送出），请人工补价：%s",
+			len(skipped), strings.Join(skipped, "、")))
+	}
 
 	link := state.Groups[strconv.FormatInt(bundle.Group.ID, 10)]
 	var localGroup *Group
@@ -848,7 +853,7 @@ func buildPricingItem(bundle *upstreamSyncBundle, local *upstreamSyncLocal, stat
 
 	const maxChanges = 60
 	for _, m := range bundle.Models {
-		if m.Pricing == nil {
+		if !upstreamSyncPricingUsable(m.Pricing) {
 			continue
 		}
 		existing, ok := localPricing[strings.ToLower(m.Name)]
@@ -1489,6 +1494,7 @@ func (s *UpstreamSyncService) applyGroupDecision(
 		outcome.Status = "applied"
 		outcome.LocalID = &group.ID
 		outcome.Message = fmt.Sprintf("已新建分组「%s」与渠道「%s」", group.Name, channel.Name)
+		outcome.Message += upstreamSyncSkippedPricingSuffix(bundle)
 		return outcome
 
 	case "update":
@@ -1582,6 +1588,7 @@ func (s *UpstreamSyncService) applyGroupDecision(
 		outcome.Status = "applied"
 		outcome.LocalID = &updated.ID
 		outcome.Message = "已更新分组「" + updated.Name + "」"
+		outcome.Message += upstreamSyncSkippedPricingSuffix(bundle)
 		return outcome
 
 	default:
@@ -1683,7 +1690,8 @@ func (s *UpstreamSyncService) syncChannel(
 ) (*Channel, error) {
 	upstreamPricing := make([]ChannelModelPricing, 0, len(bundle.Models))
 	for _, m := range bundle.Models {
-		if m.Pricing == nil {
+		// 定价缺失的模型不写入渠道：0 价等于免费送，必须等人工补价。
+		if !upstreamSyncPricingUsable(m.Pricing) {
 			continue
 		}
 		upstreamPricing = append(upstreamPricing, normalizeUpstreamPricing(m, bundle.Group.Platform))

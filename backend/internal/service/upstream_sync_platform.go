@@ -1,6 +1,10 @@
 package service
 
-import "strings"
+import (
+	"fmt"
+	"sort"
+	"strings"
+)
 
 // 上游同步的平台适配表。
 //
@@ -161,4 +165,63 @@ func upstreamSyncPlatformLabel(platform string) string {
 		return "未知平台"
 	}
 	return trimmed
+}
+
+// upstreamSyncPricingUsable 判断上游定价是否可用于写入本地渠道。
+//
+// 定价缺失（关键价格为 nil 或 0）时绝不能照写：0 价等于把模型免费送出去。
+// 这类模型一律不写入渠道，并在预览与同步结果里列出来等人工补价。
+func upstreamSyncPricingUsable(p *ChannelModelPricing) bool {
+	if p == nil {
+		return false
+	}
+	positive := func(v *float64) bool { return v != nil && *v > 0 }
+
+	switch p.BillingMode {
+	case BillingModePerRequest, BillingModeImage:
+		if positive(p.PerRequestPrice) {
+			return true
+		}
+		for _, iv := range p.Intervals {
+			if positive(iv.PerRequestPrice) {
+				return true
+			}
+		}
+		return false
+	default:
+		if positive(p.InputPrice) || positive(p.OutputPrice) {
+			return true
+		}
+		for _, iv := range p.Intervals {
+			if positive(iv.InputPrice) || positive(iv.OutputPrice) || positive(iv.PerRequestPrice) {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+// upstreamSyncUnusablePricingModels 返回定价缺失、不能写入渠道的模型名（升序）。
+func upstreamSyncUnusablePricingModels(models []UpstreamSyncPlazaModel) []string {
+	skipped := make([]string, 0, 4)
+	for _, m := range models {
+		if upstreamSyncPricingUsable(m.Pricing) {
+			continue
+		}
+		skipped = append(skipped, m.Name)
+	}
+	sort.Strings(skipped)
+	return skipped
+}
+
+// upstreamSyncSkippedPricingSuffix 生成同步结果里「定价缺失未写入」的补充说明。
+func upstreamSyncSkippedPricingSuffix(bundle *upstreamSyncBundle) string {
+	if bundle == nil {
+		return ""
+	}
+	skipped := upstreamSyncUnusablePricingModels(bundle.Models)
+	if len(skipped) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("；%d 个模型定价缺失未写入渠道：%s", len(skipped), strings.Join(skipped, "、"))
 }
