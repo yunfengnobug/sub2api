@@ -1,0 +1,331 @@
+package service
+
+import "time"
+
+// 上游同步（Upstream Sync）模块的常量。
+//
+// 设计目标：管理员在后台填写上游站点（另一个 Sub2API 实例）的账号密码后，
+// 可以一键或分按钮同步「分组 / 账号 / 模型 / 定价 / 模型广场」。
+// 同步只做「拉取 + 生成差异 + 人工确认 + 写入」，绝不自动把上游文案落库，
+// 也绝不在任何用户可见字段里写入上游域名、成本或倍率计算过程。
+const (
+	// UpstreamSyncConfigSettingKey 上游同步配置在 settings 表中的键。
+	UpstreamSyncConfigSettingKey = "upstream_sync_config"
+	// UpstreamSyncStateSettingKey 上游同步映射与快照在 settings 表中的键。
+	UpstreamSyncStateSettingKey = "upstream_sync_state"
+	// UpstreamSyncAccountKeyIDExtraKey 账号 extra 中记录的上游 key ID（仅管理员可见）。
+	UpstreamSyncAccountKeyIDExtraKey = "upstream_sync_key_id"
+	// UpstreamSyncDefaultMarkup 默认加价倍率：本地售价 = 上游成本 × markup。
+	UpstreamSyncDefaultMarkup = 1.5
+	// UpstreamSyncMaxMarkup 加价倍率上限，防止误填导致天价或亏损。
+	UpstreamSyncMaxMarkup = 100.0
+	// UpstreamSyncMinMarkup 加价倍率下限，必须 > 1 才不会亏本。
+	UpstreamSyncMinMarkup = 1.0001
+)
+
+// UpstreamSyncConfig 上游同步配置（持久化在 settings 表，密码为 AES-GCM 密文）。
+type UpstreamSyncConfig struct {
+	BaseURL        string    `json:"base_url"`
+	Email          string    `json:"email"`
+	PasswordCipher string    `json:"password_cipher,omitempty"`
+	Markup         float64   `json:"markup"`
+	UpdatedAt      time.Time `json:"updated_at"`
+}
+
+// UpstreamSyncConfigView 返回给前端的配置（绝不下发密码）。
+type UpstreamSyncConfigView struct {
+	BaseURL     string    `json:"base_url"`
+	Email       string    `json:"email"`
+	HasPassword bool      `json:"has_password"`
+	Markup      float64   `json:"markup"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+// UpstreamSyncConfigInput 保存配置的入参；Password 为空表示保留原密码。
+type UpstreamSyncConfigInput struct {
+	BaseURL  string   `json:"base_url"`
+	Email    string   `json:"email"`
+	Password string   `json:"password"`
+	Markup   *float64 `json:"markup"`
+}
+
+// UpstreamSyncState 上游同步的映射与上次快照，用于判断新增 / 修改 / 删除。
+type UpstreamSyncState struct {
+	LastSyncAt time.Time                          `json:"last_sync_at"`
+	Groups     map[string]*UpstreamSyncGroupLink  `json:"groups"`
+	Accounts   map[string]*UpstreamSyncAccountLink `json:"accounts"`
+}
+
+// UpstreamSyncGroupLink 我方分组 ↔ 上游分组的映射。
+type UpstreamSyncGroupLink struct {
+	UpstreamGroupID  int64     `json:"upstream_group_id"`
+	LocalGroupID     int64     `json:"local_group_id"`
+	LocalChannelID   int64     `json:"local_channel_id"`
+	UpstreamName     string    `json:"upstream_name"`
+	LastUpstreamRate float64   `json:"last_upstream_rate"`
+	LastMarkup       float64   `json:"last_markup"`
+	ModelCount       int       `json:"model_count"`
+	UpdatedAt        time.Time `json:"updated_at"`
+}
+
+// UpstreamSyncAccountLink 我方账号 ↔ 上游 key 的映射。
+type UpstreamSyncAccountLink struct {
+	UpstreamKeyID   int64     `json:"upstream_key_id"`
+	LocalAccountID  int64     `json:"local_account_id"`
+	UpstreamGroupID int64     `json:"upstream_group_id"`
+	KeyFingerprint  string    `json:"key_fingerprint"`
+	UpdatedAt       time.Time `json:"updated_at"`
+}
+
+// --- 上游 DTO ---
+
+// UpstreamSyncUser 上游登录用户信息。
+type UpstreamSyncUser struct {
+	ID          int64   `json:"id"`
+	Email       string  `json:"email"`
+	Username    string  `json:"username"`
+	Role        string  `json:"role"`
+	Balance     float64 `json:"balance"`
+	Concurrency int     `json:"concurrency"`
+}
+
+// UpstreamSyncGroup 上游分组（取自上游 key 上的 group 对象，字段最全）。
+type UpstreamSyncGroup struct {
+	ID                        int64   `json:"id"`
+	Name                      string  `json:"name"`
+	Description               string  `json:"description"`
+	Platform                  string  `json:"platform"`
+	RateMultiplier            float64 `json:"rate_multiplier"`
+	IsExclusive               bool    `json:"is_exclusive"`
+	Status                    string  `json:"status"`
+	SubscriptionType          string  `json:"subscription_type"`
+	LongContextPricingEnabled bool    `json:"long_context_pricing_enabled"`
+	AllowImageGeneration      bool    `json:"allow_image_generation"`
+	AllowBatchImageGeneration bool    `json:"allow_batch_image_generation"`
+	ImageCountBilling         bool    `json:"image_count_billing"`
+	ImageRateIndependent      bool    `json:"image_rate_independent"`
+	ImageRateMultiplier       float64 `json:"image_rate_multiplier"`
+	VideoRateIndependent      bool    `json:"video_rate_independent"`
+	VideoRateMultiplier       float64 `json:"video_rate_multiplier"`
+}
+
+// UpstreamSyncKey 上游 API Key（即我方账号的凭据来源）。
+type UpstreamSyncKey struct {
+	ID      int64              `json:"id"`
+	Name    string             `json:"name"`
+	Key     string             `json:"key"`
+	GroupID int64              `json:"group_id"`
+	Status  string             `json:"status"`
+	Group   *UpstreamSyncGroup `json:"group"`
+}
+
+// UpstreamSyncPlazaModel 上游模型广场里的单个模型及其基准价。
+//
+// 注意：上游广场返回的 pricing 是「未乘分组倍率的基准价」，
+// 我方渠道定价 1:1 复制基准价，再由我方分组倍率（= 上游倍率 × 加价倍率）决定实收。
+type UpstreamSyncPlazaModel struct {
+	Name     string               `json:"name"`
+	Platform string               `json:"platform"`
+	Pricing  *ChannelModelPricing `json:"pricing"`
+}
+
+// UpstreamSyncPlazaGroup 上游模型广场里的分组条目。
+type UpstreamSyncPlazaGroup struct {
+	ID                        int64                    `json:"id"`
+	Name                      string                   `json:"name"`
+	Description               string                   `json:"description"`
+	Platform                  string                   `json:"platform"`
+	SubscriptionType          string                   `json:"subscription_type"`
+	RateMultiplier            float64                  `json:"rate_multiplier"`
+	IsExclusive               bool                     `json:"is_exclusive"`
+	LongContextPricingEnabled bool                     `json:"long_context_pricing_enabled"`
+	Models                    []UpstreamSyncPlazaModel `json:"models"`
+}
+
+// --- 预览（差异）DTO ---
+
+// UpstreamSyncChange 单个字段的变更描述。
+type UpstreamSyncChange struct {
+	Field string `json:"field"`
+	From  any    `json:"from,omitempty"`
+	To    any    `json:"to,omitempty"`
+}
+
+// UpstreamSyncText 用户可见文案的确认信息。
+//
+// 上游原始文案只作为参考展示，默认不落库；写入前必须由管理员确认（needs_confirm）。
+type UpstreamSyncText struct {
+	SuggestedName        string `json:"suggested_name"`
+	SuggestedDescription string `json:"suggested_description"`
+	CurrentName          string `json:"current_name"`
+	CurrentDescription   string `json:"current_description"`
+	UpstreamName         string `json:"upstream_name"`
+	UpstreamDescription  string `json:"upstream_description"`
+	NeedsConfirm         bool   `json:"needs_confirm"`
+}
+
+// UpstreamSyncCandidate 未建立映射时给出的本地分组候选。
+type UpstreamSyncCandidate struct {
+	LocalGroupID int64   `json:"local_group_id"`
+	Name         string  `json:"name"`
+	Score        float64 `json:"score"`
+	Reason       string  `json:"reason"`
+}
+
+// UpstreamSyncGroupItem 分组维度的差异条目。
+type UpstreamSyncGroupItem struct {
+	UpstreamGroupID int64                   `json:"upstream_group_id"`
+	Action          string                  `json:"action"` // create / update / unchanged / unmapped
+	Upstream        UpstreamSyncGroup       `json:"upstream"`
+	Markup          float64                 `json:"markup"`
+	TargetRate      float64                 `json:"target_rate"`
+	CurrentRate     *float64                `json:"current_rate"`
+	LocalGroupID    *int64                  `json:"local_group_id"`
+	LocalChannelID  *int64                  `json:"local_channel_id"`
+	IsExclusive     bool                    `json:"is_exclusive"`
+	ModelCount      int                     `json:"model_count"`
+	KeyCount        int                     `json:"key_count"`
+	Changes         []UpstreamSyncChange    `json:"changes"`
+	Candidates      []UpstreamSyncCandidate `json:"candidates,omitempty"`
+	Text            UpstreamSyncText        `json:"text"`
+	Warnings        []string                `json:"warnings,omitempty"`
+}
+
+// UpstreamSyncAccountItem 账号（上游 key）维度的差异条目。
+type UpstreamSyncAccountItem struct {
+	UpstreamKeyID     int64                `json:"upstream_key_id"`
+	Action            string               `json:"action"` // create / update / unchanged / disable
+	UpstreamKeyName   string               `json:"upstream_key_name"`
+	UpstreamGroupID   int64                `json:"upstream_group_id"`
+	UpstreamStatus    string               `json:"upstream_status"`
+	LocalAccountID    *int64               `json:"local_account_id"`
+	LocalAccountName  string               `json:"local_account_name"`
+	LocalGroupIDs     []int64              `json:"local_group_ids"`
+	TargetGroupID     *int64               `json:"target_group_id"`
+	MatchedBy         string               `json:"matched_by"`
+	Changes           []UpstreamSyncChange `json:"changes"`
+	Warnings          []string             `json:"warnings,omitempty"`
+}
+
+// UpstreamSyncModelItem 模型清单差异（只保留上游实际模型）。
+type UpstreamSyncModelItem struct {
+	UpstreamGroupID int64    `json:"upstream_group_id"`
+	LocalGroupID    *int64   `json:"local_group_id"`
+	LocalGroupName  string   `json:"local_group_name"`
+	UpstreamCount   int      `json:"upstream_count"`
+	CurrentCount    int      `json:"current_count"`
+	Added           []string `json:"added"`
+	Removed         []string `json:"removed"`
+	Unchanged       int      `json:"unchanged"`
+}
+
+// UpstreamSyncPricingItem 定价差异（基准价 1:1 复制）。
+type UpstreamSyncPricingItem struct {
+	UpstreamGroupID int64                `json:"upstream_group_id"`
+	LocalGroupID    *int64               `json:"local_group_id"`
+	LocalGroupName  string               `json:"local_group_name"`
+	ChangedModels   int                  `json:"changed_models"`
+	Changes         []UpstreamSyncChange `json:"changes"`
+}
+
+// UpstreamSyncPlazaGroupPreview 同步后模型广场的预期展示。
+type UpstreamSyncPlazaGroupPreview struct {
+	LocalGroupID  int64  `json:"local_group_id"`
+	Name          string `json:"name"`
+	Description   string `json:"description"`
+	IsExclusive   bool   `json:"is_exclusive"`
+	RateMultiplier float64 `json:"rate_multiplier"`
+	ModelCount    int    `json:"model_count"`
+	VisiblePublic bool   `json:"visible_public"`
+}
+
+// UpstreamSyncUpstreamInfo 上游站点概况。
+type UpstreamSyncUpstreamInfo struct {
+	BaseURL    string            `json:"base_url"`
+	User       UpstreamSyncUser  `json:"user"`
+	KeyCount   int               `json:"key_count"`
+	GroupCount int               `json:"group_count"`
+	ModelCount int               `json:"model_count"`
+}
+
+// UpstreamSyncPlan 一次预览的完整差异结果。
+type UpstreamSyncPlan struct {
+	GeneratedAt time.Time                       `json:"generated_at"`
+	Upstream    UpstreamSyncUpstreamInfo        `json:"upstream"`
+	Markup      float64                         `json:"markup"`
+	Groups      []UpstreamSyncGroupItem         `json:"groups"`
+	Accounts    []UpstreamSyncAccountItem       `json:"accounts"`
+	Models      []UpstreamSyncModelItem         `json:"models"`
+	Pricing     []UpstreamSyncPricingItem       `json:"pricing"`
+	Plaza       []UpstreamSyncPlazaGroupPreview `json:"plaza"`
+	Warnings    []string                        `json:"warnings,omitempty"`
+}
+
+// UpstreamSyncTestResult 连接测试结果。
+type UpstreamSyncTestResult struct {
+	OK         bool              `json:"ok"`
+	Message    string            `json:"message"`
+	User       *UpstreamSyncUser `json:"user,omitempty"`
+	KeyCount   int               `json:"key_count"`
+	GroupCount int               `json:"group_count"`
+}
+
+// --- 应用（写入）DTO ---
+
+// UpstreamSyncGroupDecision 管理员对单个上游分组的处理决定。
+type UpstreamSyncGroupDecision struct {
+	UpstreamGroupID int64  `json:"upstream_group_id"`
+	Action          string `json:"action"` // create / update / skip / disable / unlink
+	LocalGroupID    *int64 `json:"local_group_id"`
+	Name            string `json:"name"`
+	Description     string `json:"description"`
+	IsExclusive     *bool  `json:"is_exclusive"`
+	SyncModels      bool   `json:"sync_models"`
+	SyncPricing     bool   `json:"sync_pricing"`
+	ConfirmText     bool   `json:"confirm_text"`
+}
+
+// UpstreamSyncAccountDecision 管理员对单个上游 key 的处理决定。
+type UpstreamSyncAccountDecision struct {
+	UpstreamKeyID  int64  `json:"upstream_key_id"`
+	Action         string `json:"action"` // create / update / skip / disable
+	LocalAccountID *int64 `json:"local_account_id"`
+}
+
+// UpstreamSyncApplyRequest 应用差异的请求体。
+//
+// 服务端会重新拉取上游数据并按决定执行，避免前端提交过期或被篡改的载荷。
+type UpstreamSyncApplyRequest struct {
+	Groups   []UpstreamSyncGroupDecision   `json:"groups"`
+	Accounts []UpstreamSyncAccountDecision `json:"accounts"`
+	DryRun   bool                          `json:"dry_run"`
+}
+
+// UpstreamSyncApplyOutcome 单条决定的执行结果。
+type UpstreamSyncApplyOutcome struct {
+	ID      string `json:"id"`
+	Action  string `json:"action"`
+	Status  string `json:"status"` // applied / skipped / failed
+	LocalID *int64 `json:"local_id,omitempty"`
+	Message string `json:"message,omitempty"`
+}
+
+// UpstreamSyncApplyResult 应用结果。
+type UpstreamSyncApplyResult struct {
+	DryRun   bool                        `json:"dry_run"`
+	Groups   []UpstreamSyncApplyOutcome  `json:"groups"`
+	Accounts []UpstreamSyncApplyOutcome  `json:"accounts"`
+	Warnings []string                    `json:"warnings,omitempty"`
+	Errors   []string                    `json:"errors,omitempty"`
+}
+
+// UpstreamSyncPriceTextRequest 生成「我方价格文案」的请求。
+type UpstreamSyncPriceTextRequest struct {
+	UpstreamGroupID int64    `json:"upstream_group_id"`
+	Markup          *float64 `json:"markup"`
+}
+
+// UpstreamSyncPriceTextResponse 生成结果。
+type UpstreamSyncPriceTextResponse struct {
+	Description string `json:"description"`
+}
