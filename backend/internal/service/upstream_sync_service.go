@@ -1213,6 +1213,12 @@ func (s *UpstreamSyncService) Apply(ctx context.Context, req *UpstreamSyncApplyR
 	}
 
 	// 重新读取本地分组映射（可能刚刚新建）。
+	// 不刷新的话，新建分组不在 local 快照里，账号会回退成默认平台。
+	if !req.DryRun {
+		if refreshed, err := s.loadLocal(ctx); err == nil {
+			local = refreshed
+		}
+	}
 	for _, decision := range req.Accounts {
 		outcome := s.applyAccountDecision(ctx, decision, up, local, state, cfg, req.DryRun)
 		result.Accounts = append(result.Accounts, outcome)
@@ -1821,11 +1827,7 @@ func (s *UpstreamSyncService) applyAccountDecision(
 			outcome.Message = "对应上游分组尚未绑定本地分组，请先同步分组"
 			return outcome
 		}
-		group := local.groupByID[groupID]
-		platform := PlatformOpenAI
-		if group != nil && group.Platform != "" {
-			platform = group.Platform
-		}
+		platform := resolveUpstreamSyncAccountPlatform(local, up, key.GroupID, groupID)
 		if dryRun {
 			outcome.Status = "applied"
 			outcome.Message = fmt.Sprintf("演练：将新建账号「%s」并绑定分组 %d", key.Name, groupID)
@@ -1934,6 +1936,28 @@ func (s *UpstreamSyncService) applyAccountDecision(
 }
 
 // --- 工具函数 ---
+
+// resolveUpstreamSyncAccountPlatform 决定新建账号的平台。
+//
+// 优先用本地分组；本次请求刚新建的分组不在 local 快照里，此时回退到上游分组平台，
+// 避免 anthropic 分组的账号被写成 openai（会拼出错误的转发路径）。
+func resolveUpstreamSyncAccountPlatform(
+	local *upstreamSyncLocal,
+	up *upstreamSyncUpstream,
+	upstreamGroupID, localGroupID int64,
+) string {
+	if local != nil {
+		if group := local.groupByID[localGroupID]; group != nil && group.Platform != "" {
+			return group.Platform
+		}
+	}
+	if up != nil {
+		if bundle := up.byID[upstreamGroupID]; bundle != nil && bundle.Group.Platform != "" {
+			return bundle.Group.Platform
+		}
+	}
+	return PlatformOpenAI
+}
 
 // upstreamSyncLeakKeywords 不允许出现在用户可见文案中的词。
 var upstreamSyncLeakKeywords = []string{"上游", "倍率", "成本", "进货", "批发", "进价"}

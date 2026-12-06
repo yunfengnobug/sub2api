@@ -216,6 +216,38 @@ func TestUpstreamSyncAccountBaseURLPerPlatform(t *testing.T) {
 	}
 }
 
+// 新建分组在本次请求里才落库，local 快照里查不到；此时必须用上游分组平台兜底，
+// 否则 anthropic 分组的账号会被写成 openai，转发时拼出错误路径。
+func TestUpstreamSyncAccountPlatformFallsBackToUpstreamGroup(t *testing.T) {
+	up := &upstreamSyncUpstream{byID: map[int64]*upstreamSyncBundle{
+		43: {Group: UpstreamSyncGroup{ID: 43, Platform: PlatformAnthropic}},
+		74: {Group: UpstreamSyncGroup{ID: 74, Platform: PlatformOpenAI}},
+	}}
+
+	// 本地快照里没有这两个分组（本次请求刚创建）。
+	empty := &upstreamSyncLocal{groupByID: map[int64]*Group{}}
+
+	if got := resolveUpstreamSyncAccountPlatform(empty, up, 43, 11); got != PlatformAnthropic {
+		t.Fatalf("anthropic 分组平台应回退到上游，实际 %q", got)
+	}
+	if got := resolveUpstreamSyncAccountPlatform(empty, up, 74, 3); got != PlatformOpenAI {
+		t.Fatalf("openai 分组平台应回退到上游，实际 %q", got)
+	}
+
+	// 本地分组存在时以本地为准。
+	local := &upstreamSyncLocal{groupByID: map[int64]*Group{
+		11: {ID: 11, Platform: PlatformAnthropic},
+	}}
+	if got := resolveUpstreamSyncAccountPlatform(local, up, 43, 11); got != PlatformAnthropic {
+		t.Fatalf("本地分组平台应优先，实际 %q", got)
+	}
+
+	// 两边都查不到时保持默认 openai。
+	if got := resolveUpstreamSyncAccountPlatform(empty, up, 999, 999); got != PlatformOpenAI {
+		t.Fatalf("未知分组应回退 openai，实际 %q", got)
+	}
+}
+
 func TestNameSimilarity(t *testing.T) {
 	if got := nameSimilarity("【长期稳定】GPT- 官key", "长期稳定GPT官key"); got != 1 {
 		t.Fatalf("应判定为同名: %v", got)
