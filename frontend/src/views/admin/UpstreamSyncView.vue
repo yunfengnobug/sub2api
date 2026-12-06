@@ -9,9 +9,34 @@
 
       <!-- 上游配置 -->
       <section class="card p-5">
-        <h2 class="mb-4 text-base font-medium text-gray-900 dark:text-white">
-          {{ t('admin.upstreamSync.config.title') }}
-        </h2>
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <h2 class="text-base font-medium text-gray-900 dark:text-white">
+            {{ t('admin.upstreamSync.config.title') }}
+          </h2>
+          <div class="flex flex-wrap items-center gap-2">
+            <select
+              v-if="upstreams.length"
+              v-model="selectedUpstreamId"
+              class="input"
+              @change="onSelectUpstream"
+            >
+              <option v-for="u in upstreams" :key="u.id" :value="u.id">
+                [{{ u.prefix }}] {{ u.name || u.base_url }}
+              </option>
+            </select>
+            <button class="btn btn-secondary" @click="startNewUpstream">
+              {{ t('admin.upstreamSync.config.addUpstream') }}
+            </button>
+            <button
+              v-if="selectedUpstreamId && upstreams.length"
+              class="btn btn-secondary text-red-600"
+              :disabled="deletingUpstream"
+              @click="handleDeleteUpstream"
+            >
+              {{ t('admin.upstreamSync.config.deleteUpstream') }}
+            </button>
+          </div>
+        </div>
         <div class="grid gap-4 md:grid-cols-2">
           <div>
             <label class="mb-1 block text-sm text-gray-600 dark:text-gray-300">
@@ -27,8 +52,23 @@
           </div>
           <div>
             <label class="mb-1 block text-sm text-gray-600 dark:text-gray-300">
+              {{ t('admin.upstreamSync.config.prefix') }}
+            </label>
+            <input v-model="configForm.prefix" class="input w-full" placeholder="UP1" maxlength="12" />
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.upstreamSync.config.prefixHint') }}
+            </p>
+          </div>
+          <div>
+            <label class="mb-1 block text-sm text-gray-600 dark:text-gray-300">
+              {{ t('admin.upstreamSync.config.name') }}
+            </label>
+            <input v-model="configForm.name" class="input w-full" :placeholder="t('admin.upstreamSync.config.nameHint')" />
+          </div>
+          <div>
+            <label class="mb-1 block text-sm text-gray-600 dark:text-gray-300">
               {{ t('admin.upstreamSync.config.password') }}
-              <span v-if="config.has_password" class="text-xs text-gray-400">
+              <span v-if="currentUpstream?.has_password" class="text-xs text-gray-400">
                 （{{ t('admin.upstreamSync.config.passwordKept') }}）
               </span>
             </label>
@@ -51,7 +91,7 @@
           </div>
         </div>
         <div class="mt-4 flex flex-wrap items-center gap-2">
-          <button class="btn btn-primary" :disabled="savingConfig" @click="handleSaveConfig">
+          <button class="btn btn-primary" :disabled="savingConfig" @click="handleSaveUpstream">
             {{ savingConfig ? t('common.saving') : t('admin.upstreamSync.config.save') }}
           </button>
           <button class="btn btn-secondary" :disabled="testing" @click="handleTest">
@@ -81,7 +121,11 @@
               {{ t('admin.upstreamSync.actions.hint') }}
             </p>
           </div>
-          <div class="flex flex-wrap gap-2">
+          <div class="flex flex-wrap items-center gap-2">
+            <label class="flex items-center gap-1 text-sm text-gray-600 dark:text-gray-300">
+              <input type="checkbox" v-model="smokeTest" />
+              {{ t('admin.upstreamSync.actions.smokeTest') }}
+            </label>
             <button class="btn btn-secondary" :disabled="loadingPlan" @click="loadPlan">
               {{ loadingPlan ? t('common.loading') : t('admin.upstreamSync.actions.preview') }}
             </button>
@@ -107,6 +151,8 @@
         </div>
 
         <div v-if="plan" class="mt-4 rounded-lg bg-gray-50 p-3 text-sm dark:bg-dark-700">
+          <span>[{{ plan.prefix }}] {{ plan.upstream.name || plan.upstream.base_url }}</span>
+          <span class="mx-2">·</span>
           <span>{{ t('admin.upstreamSync.plan.upstream') }}: {{ plan.upstream.base_url }}</span>
           <span class="mx-2">·</span>
           <span>{{ plan.upstream.user.email }}</span>
@@ -170,7 +216,7 @@
                   {{ t('admin.upstreamSync.config.keys') }}
                 </p>
               </div>
-              <div class="flex items-center gap-2">
+              <div v-if="isSelectableGroup(item)" class="flex items-center gap-2">
                 <label class="flex items-center gap-1 text-sm text-gray-600 dark:text-gray-300">
                   <input type="checkbox" v-model="groupDecisions[item.upstream_group_id].selected" />
                   {{ t('admin.upstreamSync.groups.include') }}
@@ -199,6 +245,48 @@
               </select>
             </div>
 
+            <!-- 上游已消失：选择停用或删除 -->
+            <div v-if="item.action === 'disable'" class="mt-3 flex flex-wrap items-center gap-2 text-sm">
+              <span class="text-gray-600 dark:text-gray-300">{{ t('admin.upstreamSync.groups.target') }}:</span>
+              <select
+                v-model="groupDecisions[item.upstream_group_id].action"
+                class="input"
+                @change="onGroupActionChange(item)"
+              >
+                <option value="skip">{{ t('admin.upstreamSync.groups.skip') }}</option>
+                <option value="disable">{{ t('admin.upstreamSync.actions.disable') }}</option>
+                <option value="delete">{{ t('admin.upstreamSync.actions.delete') }}</option>
+              </select>
+            </div>
+
+            <!-- 删除影响面与迁移目标 -->
+            <div
+              v-if="groupDecisions[item.upstream_group_id].action === 'delete' && item.impact"
+              class="mt-3 rounded-lg bg-red-50 p-3 text-sm dark:bg-red-900/20"
+            >
+              <p class="text-red-700 dark:text-red-300">
+                {{
+                  t('admin.upstreamSync.groups.impact', {
+                    keys: item.impact.api_key_count,
+                    subs: item.impact.subscription_count,
+                    requests: item.impact.requests_last_30d
+                  })
+                }}
+              </p>
+              <div v-if="item.impact.requires_migration" class="mt-2 flex flex-wrap items-center gap-2">
+                <span class="text-gray-700 dark:text-gray-200">{{ t('admin.upstreamSync.groups.migrateTo') }}:</span>
+                <select v-model.number="groupDecisions[item.upstream_group_id].migrateToGroupId" class="input">
+                  <option :value="null">{{ t('admin.upstreamSync.groups.migrateNone') }}</option>
+                  <option v-for="g in migrationTargets(item)" :key="g.id" :value="g.id">
+                    {{ g.name }}（#{{ g.id }} · {{ g.platform }}）
+                  </option>
+                </select>
+              </div>
+              <p v-else class="mt-2 text-xs text-gray-600 dark:text-gray-300">
+                {{ t('admin.upstreamSync.groups.noBinding') }}
+              </p>
+            </div>
+
             <!-- 变更明细 -->
             <ul v-if="item.changes.length" class="mt-3 space-y-1 text-sm text-gray-600 dark:text-gray-300">
               <li v-for="(c, idx) in item.changes" :key="idx">
@@ -211,7 +299,7 @@
               <li v-for="(w, i) in item.warnings" :key="i">⚠ {{ w }}</li>
             </ul>
 
-            <div class="mt-3 flex flex-wrap items-center gap-2">
+            <div v-if="needsTextConfirm(item)" class="mt-3 flex flex-wrap items-center gap-2">
               <button class="btn btn-secondary btn-sm" @click="openTextModal(item)">
                 {{ t('admin.upstreamSync.groups.confirmText') }}
               </button>
@@ -358,6 +446,25 @@
         <ul v-if="applyResult.errors?.length" class="mt-3 space-y-1 text-sm text-red-600">
           <li v-for="(e, i) in applyResult.errors" :key="i">✗ {{ e }}</li>
         </ul>
+
+        <!-- 冒烟验证结果 -->
+        <div v-if="applyResult.verifications?.length" class="mt-4">
+          <h3 class="mb-2 text-sm font-medium text-gray-900 dark:text-white">
+            {{ t('admin.upstreamSync.result.smokeTitle') }}
+            <span class="text-xs font-normal text-gray-500">
+              （{{ t('admin.upstreamSync.result.smokeCost', { cost: applyResult.smoke_test_cost_usd.toFixed(4) }) }}）
+            </span>
+          </h3>
+          <ul class="space-y-1 text-sm">
+            <li v-for="(v, i) in applyResult.verifications" :key="i">
+              <span :class="v.ok ? 'text-green-600' : 'text-red-600'">
+                [{{ v.ok ? t('admin.upstreamSync.result.smokeOk') : 'HTTP ' + v.http_status }}]
+              </span>
+              {{ v.account_name }} · {{ v.platform }} · {{ v.model }}
+              <template v-if="v.message"> — {{ v.message }}</template>
+            </li>
+          </ul>
+        </div>
       </section>
     </div>
 
@@ -448,6 +555,7 @@ interface GroupDecisionState {
   description: string
   isExclusive: boolean
   confirmText: boolean
+  migrateToGroupId: number | null
 }
 
 interface AccountDecisionState {
@@ -456,17 +564,23 @@ interface AccountDecisionState {
   localAccountId: number | null
 }
 
-const config = ref<UpstreamSyncConfigView>({
+const upstreams = ref<UpstreamSyncConfigView[]>([])
+const selectedUpstreamId = ref('')
+const currentUpstream = computed(() => upstreams.value.find((u) => u.id === selectedUpstreamId.value) ?? null)
+const configForm = reactive({
+  id: '',
+  name: '',
+  prefix: '',
   base_url: '',
   email: '',
-  has_password: false,
-  markup: 1.5,
-  updated_at: ''
+  password: '',
+  markup: 1.5
 })
-const configForm = reactive({ base_url: '', email: '', password: '', markup: 1.5 })
 const savingConfig = ref(false)
+const deletingUpstream = ref(false)
 const testing = ref(false)
 const testResult = ref<UpstreamSyncTestResult | null>(null)
+const smokeTest = ref(true)
 
 const plan = ref<UpstreamSyncPlan | null>(null)
 const loadingPlan = ref(false)
@@ -501,7 +615,11 @@ function actionLabel(action: string): string {
     update: t('admin.upstreamSync.actions.update'),
     unchanged: t('admin.upstreamSync.actions.unchanged'),
     unmapped: t('admin.upstreamSync.actions.unmapped'),
-    disable: t('admin.upstreamSync.actions.disable')
+    disable: t('admin.upstreamSync.actions.disable'),
+    delete: t('admin.upstreamSync.actions.delete'),
+    missing: t('admin.upstreamSync.actions.missing'),
+    unsupported: t('admin.upstreamSync.actions.unsupported'),
+    skip: t('admin.upstreamSync.actions.skip')
   }
   return map[action] ?? action
 }
@@ -513,12 +631,36 @@ function actionBadgeClass(action: string): string {
     case 'update':
       return 'bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300'
     case 'disable':
+    case 'delete':
       return 'bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300'
     case 'unmapped':
+    case 'missing':
       return 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300'
+    case 'unsupported':
+      return 'bg-purple-100 text-purple-700 dark:bg-purple-900/40 dark:text-purple-300'
     default:
       return 'bg-gray-100 text-gray-600 dark:bg-dark-600 dark:text-gray-300'
   }
+}
+
+// 未适配平台与「尚未确认消失」的分组只读展示，不允许勾选执行。
+function isSelectableGroup(item: UpstreamSyncGroupItem): boolean {
+  return item.action !== 'unsupported' && item.action !== 'missing'
+}
+
+// 只有会写入名称 / 描述的分组才需要文案确认。
+function needsTextConfirm(item: UpstreamSyncGroupItem): boolean {
+  if (!isSelectableGroup(item)) return false
+  const decision = groupDecisions[item.upstream_group_id]
+  if (!decision) return false
+  return decision.action === 'create' || decision.action === 'update' || decision.action.startsWith('bind:')
+}
+
+// 删除分组时可选的迁移目标：启用状态、且不是分组本身。
+function migrationTargets(item: UpstreamSyncGroupItem) {
+  return (plan.value?.local_groups || []).filter(
+    (g) => g.status === 'active' && g.id !== item.local_group_id
+  )
 }
 
 function formatValue(value: unknown): string {
@@ -527,30 +669,66 @@ function formatValue(value: unknown): string {
   return String(value)
 }
 
-async function loadConfig() {
+async function loadUpstreams() {
   try {
-    const data = await upstreamSyncAPI.getConfig()
-    config.value = data
-    configForm.base_url = data.base_url
-    configForm.email = data.email
-    configForm.markup = data.markup
-    configForm.password = ''
+    const list = await upstreamSyncAPI.listUpstreams()
+    upstreams.value = list
+    if (!selectedUpstreamId.value || !list.some((u) => u.id === selectedUpstreamId.value)) {
+      selectedUpstreamId.value = list[0]?.id ?? ''
+    }
+    fillConfigForm()
   } catch (error: any) {
     appStore.showError(error?.message || t('admin.upstreamSync.config.loadFailed'))
   }
 }
 
-async function handleSaveConfig() {
+function fillConfigForm() {
+  const current = currentUpstream.value
+  configForm.id = current?.id ?? ''
+  configForm.name = current?.name ?? ''
+  configForm.prefix = current?.prefix ?? ''
+  configForm.base_url = current?.base_url ?? ''
+  configForm.email = current?.email ?? ''
+  configForm.markup = current?.markup ?? 1.5
+  configForm.password = ''
+}
+
+function onSelectUpstream() {
+  fillConfigForm()
+  plan.value = null
+  applyResult.value = null
+  testResult.value = null
+}
+
+function startNewUpstream() {
+  selectedUpstreamId.value = ''
+  configForm.id = ''
+  configForm.name = ''
+  configForm.prefix = ''
+  configForm.base_url = ''
+  configForm.email = ''
+  configForm.markup = 1.5
+  configForm.password = ''
+  plan.value = null
+  applyResult.value = null
+  testResult.value = null
+}
+
+async function handleSaveUpstream() {
   savingConfig.value = true
   try {
-    const data = await upstreamSyncAPI.updateConfig({
+    const data = await upstreamSyncAPI.saveUpstream({
+      id: configForm.id || undefined,
+      name: configForm.name || undefined,
+      prefix: configForm.prefix,
       base_url: configForm.base_url,
       email: configForm.email,
       password: configForm.password || undefined,
       markup: configForm.markup
     })
-    config.value = data
     configForm.password = ''
+    selectedUpstreamId.value = data.id
+    await loadUpstreams()
     appStore.showSuccess(t('admin.upstreamSync.config.saved'))
   } catch (error: any) {
     appStore.showError(error?.message || t('admin.upstreamSync.config.saveFailed'))
@@ -559,10 +737,27 @@ async function handleSaveConfig() {
   }
 }
 
+async function handleDeleteUpstream() {
+  if (!selectedUpstreamId.value) return
+  deletingUpstream.value = true
+  try {
+    await upstreamSyncAPI.deleteUpstream(selectedUpstreamId.value)
+    selectedUpstreamId.value = ''
+    plan.value = null
+    applyResult.value = null
+    await loadUpstreams()
+    appStore.showSuccess(t('admin.upstreamSync.config.deleted'))
+  } catch (error: any) {
+    appStore.showError(error?.message || t('admin.upstreamSync.config.deleteFailed'))
+  } finally {
+    deletingUpstream.value = false
+  }
+}
+
 async function handleTest() {
   testing.value = true
   try {
-    testResult.value = await upstreamSyncAPI.testConnection()
+    testResult.value = await upstreamSyncAPI.testConnection(selectedUpstreamId.value || undefined)
   } catch (error: any) {
     testResult.value = { ok: false, message: error?.message || 'error', key_count: 0, group_count: 0 }
   } finally {
@@ -577,20 +772,25 @@ function seedDecisions(data: UpstreamSyncPlan) {
   for (const item of data.groups) {
     // 未绑定的上游分组默认「跳过且不勾选」：直接新建会产生重复分组，
     // 必须由管理员显式选择「绑定到已有分组」或「新建分组」。
+    // 删除类动作默认不勾选：破坏性操作必须显式确认。
     const unmapped = item.action === 'unmapped'
+    const readOnly = item.action === 'unsupported' || item.action === 'missing'
     groupDecisions[item.upstream_group_id] = {
-      selected: item.action === 'create' || item.action === 'update',
-      action: unmapped ? 'skip' : item.action,
+      selected: !readOnly && (item.action === 'create' || item.action === 'update'),
+      action: unmapped ? 'skip' : readOnly ? 'skip' : item.action,
       localGroupId: item.local_group_id,
       name: item.text.suggested_name || item.text.current_name || item.text.upstream_name,
       description: item.text.suggested_description || item.text.current_description || '',
       isExclusive: item.is_exclusive,
-      confirmText: false
+      confirmText: false,
+      migrateToGroupId: null
     }
   }
   for (const item of data.accounts) {
+    // 软删账号默认不勾选：需要管理员显式确认。
     accountDecisions[item.upstream_key_id] = {
-      selected: item.action === 'create' || item.action === 'update' || item.action === 'disable',
+      selected:
+        item.action === 'create' || item.action === 'update' || item.action === 'disable',
       action: item.action,
       localAccountId: item.local_account_id
     }
@@ -627,12 +827,18 @@ function onGroupActionChange(item: UpstreamSyncGroupItem) {
     decision.selected = false
     decision.confirmText = false
   }
+  if (decision.action === 'disable' || decision.action === 'delete') {
+    // 破坏性动作必须由管理员显式勾选。
+    decision.selected = true
+    decision.confirmText = false
+    decision.migrateToGroupId = null
+  }
 }
 
 async function loadPlan() {
   loadingPlan.value = true
   try {
-    const data = await upstreamSyncAPI.preview()
+    const data = await upstreamSyncAPI.preview(selectedUpstreamId.value || undefined)
     plan.value = data
     seedDecisions(data)
   } catch (error: any) {
@@ -656,7 +862,11 @@ async function handleRegenerate() {
   if (!textModal.item) return
   regenerating.value = true
   try {
-    const res = await upstreamSyncAPI.generatePriceText(textModal.item.upstream_group_id, configForm.markup)
+    const res = await upstreamSyncAPI.generatePriceText(
+      selectedUpstreamId.value || undefined,
+      textModal.item.upstream_group_id,
+      configForm.markup
+    )
     textModal.description = res.description
   } catch (error: any) {
     appStore.showError(error?.message || t('admin.upstreamSync.modal.regenerateFailed'))
@@ -681,7 +891,7 @@ function pendingTextItems(scope: Scope): UpstreamSyncGroupItem[] {
   return plan.value.groups.filter((item) => {
     const decision = groupDecisions[item.upstream_group_id]
     if (!decision?.selected) return false
-    if (item.action === 'disable') return false
+    if (!needsTextConfirm(item)) return false
     return item.text.needs_confirm && !decision.confirmText
   })
 }
@@ -714,6 +924,7 @@ async function applyScope(scope: Scope) {
   try {
     const groups = plan.value.groups
       .filter((item) => groupDecisions[item.upstream_group_id]?.selected)
+      .filter((item) => isSelectableGroup(item))
       .filter(() => scope !== 'accounts')
       .map((item) => {
         const decision = groupDecisions[item.upstream_group_id]
@@ -732,7 +943,8 @@ async function applyScope(scope: Scope) {
           is_exclusive: decision.isExclusive,
           sync_models: scope === 'all' || scope === 'models',
           sync_pricing: scope === 'all' || scope === 'pricing',
-          confirm_text: decision.confirmText
+          confirm_text: decision.confirmText,
+          migrate_to_group_id: decision.migrateToGroupId
         }
       })
 
@@ -745,7 +957,12 @@ async function applyScope(scope: Scope) {
         local_account_id: accountDecisions[item.upstream_key_id].localAccountId
       }))
 
-    applyResult.value = await upstreamSyncAPI.apply({ groups, accounts })
+    applyResult.value = await upstreamSyncAPI.apply({
+      upstream_id: selectedUpstreamId.value || undefined,
+      groups,
+      accounts,
+      smoke_test: smokeTest.value
+    })
     const failed = [...applyResult.value.groups, ...applyResult.value.accounts].filter((o) => o.status === 'failed')
     if (failed.length > 0) {
       appStore.showError(t('admin.upstreamSync.result.partialFailed', { count: failed.length }))
@@ -761,6 +978,6 @@ async function applyScope(scope: Scope) {
 }
 
 onMounted(() => {
-  void loadConfig()
+  void loadUpstreams()
 })
 </script>

@@ -8,6 +8,9 @@
 import { apiClient } from '../client'
 
 export interface UpstreamSyncConfigView {
+  id: string
+  name: string
+  prefix: string
   base_url: string
   email: string
   has_password: boolean
@@ -16,6 +19,9 @@ export interface UpstreamSyncConfigView {
 }
 
 export interface UpstreamSyncConfigInput {
+  id?: string
+  name?: string
+  prefix: string
   base_url: string
   email: string
   password?: string
@@ -76,8 +82,18 @@ export interface UpstreamSyncCandidate {
   rate_multiplier: number
 }
 
+/** 删除本地分组前的影响面。 */
+export interface UpstreamSyncGroupImpact {
+  api_key_count: number
+  subscription_count: number
+  requests_last_30d: number
+  cost_last_30d: number
+  requires_migration: boolean
+}
+
 export interface UpstreamSyncGroupItem {
   upstream_group_id: number
+  /** create / update / unchanged / unmapped / missing / disable / delete / unsupported */
   action: string
   upstream: UpstreamSyncGroup
   markup: number
@@ -91,11 +107,13 @@ export interface UpstreamSyncGroupItem {
   changes: UpstreamSyncChange[]
   candidates?: UpstreamSyncCandidate[]
   text: UpstreamSyncText
+  impact?: UpstreamSyncGroupImpact
   warnings?: string[]
 }
 
 export interface UpstreamSyncAccountItem {
   upstream_key_id: number
+  /** create / update / unchanged / disable / delete / skip */
   action: string
   upstream_key_name: string
   upstream_group_id: number
@@ -139,6 +157,9 @@ export interface UpstreamSyncPlazaGroupPreview {
 }
 
 export interface UpstreamSyncUpstreamInfo {
+  id: string
+  name: string
+  prefix: string
   base_url: string
   user: UpstreamSyncUser
   key_count: number
@@ -146,8 +167,18 @@ export interface UpstreamSyncUpstreamInfo {
   model_count: number
 }
 
+/** 本地分组引用（删除分组时选择迁移目标用）。 */
+export interface UpstreamSyncLocalGroupRef {
+  id: number
+  name: string
+  platform: string
+  status: string
+}
+
 export interface UpstreamSyncPlan {
   generated_at: string
+  upstream_id: string
+  prefix: string
   upstream: UpstreamSyncUpstreamInfo
   markup: number
   groups: UpstreamSyncGroupItem[]
@@ -155,6 +186,7 @@ export interface UpstreamSyncPlan {
   models: UpstreamSyncModelItem[]
   pricing: UpstreamSyncPricingItem[]
   plaza: UpstreamSyncPlazaGroupPreview[]
+  local_groups?: UpstreamSyncLocalGroupRef[]
   warnings?: string[]
 }
 
@@ -167,6 +199,7 @@ export interface UpstreamSyncTestResult {
 }
 
 export interface UpstreamSyncGroupLink {
+  upstream_id?: string
   upstream_group_id: number
   local_group_id: number
   local_channel_id: number
@@ -174,10 +207,13 @@ export interface UpstreamSyncGroupLink {
   last_upstream_rate: number
   last_markup: number
   model_count: number
+  missing_count?: number
+  missing_since?: string
   updated_at: string
 }
 
 export interface UpstreamSyncAccountLink {
+  upstream_id?: string
   upstream_key_id: number
   local_account_id: number
   upstream_group_id: number
@@ -193,6 +229,7 @@ export interface UpstreamSyncState {
 
 export interface UpstreamSyncGroupDecision {
   upstream_group_id: number
+  /** create / update / skip / disable / unlink / delete */
   action: string
   local_group_id?: number | null
   name?: string
@@ -201,18 +238,24 @@ export interface UpstreamSyncGroupDecision {
   sync_models: boolean
   sync_pricing: boolean
   confirm_text: boolean
+  /** 硬删分组前把 key 与订阅迁到哪个分组。 */
+  migrate_to_group_id?: number | null
 }
 
 export interface UpstreamSyncAccountDecision {
   upstream_key_id: number
+  /** create / update / skip / disable / delete */
   action: string
   local_account_id?: number | null
 }
 
 export interface UpstreamSyncApplyRequest {
+  upstream_id?: string
   groups: UpstreamSyncGroupDecision[]
   accounts: UpstreamSyncAccountDecision[]
   dry_run?: boolean
+  /** 未传时默认开启冒烟验证。 */
+  smoke_test?: boolean
 }
 
 export interface UpstreamSyncApplyOutcome {
@@ -223,29 +266,52 @@ export interface UpstreamSyncApplyOutcome {
   message?: string
 }
 
+export interface UpstreamSyncVerification {
+  local_account_id: number
+  account_name: string
+  platform: string
+  model: string
+  ok: boolean
+  http_status: number
+  message?: string
+  cost_usd: number
+}
+
 export interface UpstreamSyncApplyResult {
   dry_run: boolean
   groups: UpstreamSyncApplyOutcome[]
   accounts: UpstreamSyncApplyOutcome[]
+  verifications?: UpstreamSyncVerification[]
+  smoke_test_cost_usd: number
   warnings?: string[]
   errors?: string[]
 }
 
 // 上游拉取可能较慢，单独放宽超时。
 const SYNC_TIMEOUT = 120000
+// 冒烟验证要逐个账号打上游，超时再放宽一档。
+const APPLY_TIMEOUT = 600000
 
-export async function getConfig(): Promise<UpstreamSyncConfigView> {
-  const { data } = await apiClient.get<UpstreamSyncConfigView>('/admin/upstream-sync/config')
+export async function listUpstreams(): Promise<UpstreamSyncConfigView[]> {
+  const { data } = await apiClient.get<UpstreamSyncConfigView[]>('/admin/upstream-sync/config')
   return data
 }
 
-export async function updateConfig(input: UpstreamSyncConfigInput): Promise<UpstreamSyncConfigView> {
+export async function saveUpstream(input: UpstreamSyncConfigInput): Promise<UpstreamSyncConfigView> {
   const { data } = await apiClient.put<UpstreamSyncConfigView>('/admin/upstream-sync/config', input)
   return data
 }
 
-export async function testConnection(): Promise<UpstreamSyncTestResult> {
-  const { data } = await apiClient.post<UpstreamSyncTestResult>('/admin/upstream-sync/test', {}, { timeout: SYNC_TIMEOUT })
+export async function deleteUpstream(id: string): Promise<void> {
+  await apiClient.delete(`/admin/upstream-sync/config/${encodeURIComponent(id)}`)
+}
+
+export async function testConnection(upstreamId?: string): Promise<UpstreamSyncTestResult> {
+  const { data } = await apiClient.post<UpstreamSyncTestResult>(
+    '/admin/upstream-sync/test',
+    { upstream_id: upstreamId },
+    { timeout: SYNC_TIMEOUT }
+  )
   return data
 }
 
@@ -254,30 +320,39 @@ export async function getState(): Promise<UpstreamSyncState> {
   return data
 }
 
-export async function preview(): Promise<UpstreamSyncPlan> {
-  const { data } = await apiClient.post<UpstreamSyncPlan>('/admin/upstream-sync/preview', {}, { timeout: SYNC_TIMEOUT })
+export async function preview(upstreamId?: string): Promise<UpstreamSyncPlan> {
+  const { data } = await apiClient.post<UpstreamSyncPlan>(
+    '/admin/upstream-sync/preview',
+    { upstream_id: upstreamId },
+    { timeout: SYNC_TIMEOUT }
+  )
   return data
 }
 
 export async function apply(payload: UpstreamSyncApplyRequest): Promise<UpstreamSyncApplyResult> {
   const { data } = await apiClient.post<UpstreamSyncApplyResult>('/admin/upstream-sync/apply', payload, {
-    timeout: SYNC_TIMEOUT
+    timeout: APPLY_TIMEOUT
   })
   return data
 }
 
-export async function generatePriceText(upstreamGroupId: number, markup?: number): Promise<{ description: string }> {
+export async function generatePriceText(
+  upstreamId: string | undefined,
+  upstreamGroupId: number,
+  markup?: number
+): Promise<{ description: string }> {
   const { data } = await apiClient.post<{ description: string }>(
     '/admin/upstream-sync/price-text',
-    { upstream_group_id: upstreamGroupId, markup },
+    { upstream_id: upstreamId, upstream_group_id: upstreamGroupId, markup },
     { timeout: SYNC_TIMEOUT }
   )
   return data
 }
 
 const upstreamSyncAPI = {
-  getConfig,
-  updateConfig,
+  listUpstreams,
+  saveUpstream,
+  deleteUpstream,
   testConnection,
   getState,
   preview,

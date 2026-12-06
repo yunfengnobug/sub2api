@@ -453,8 +453,28 @@ func (s *UpstreamSyncService) Preview(ctx context.Context, upstreamID string) (*
 
 	plan.Accounts = buildAccountItems(up, local, state, groupItemByUpstreamID, cfg)
 	plan.Plaza = buildPlazaPreview(plan, local)
+	plan.LocalGroups = buildLocalGroupRefs(local)
 	plan.Warnings = collectPlanWarnings(plan, up, local, cfg)
 	return plan, nil
+}
+
+// buildLocalGroupRefs 输出本地分组清单，供删除分组时选择迁移目标。
+func buildLocalGroupRefs(local *upstreamSyncLocal) []UpstreamSyncLocalGroupRef {
+	if local == nil {
+		return nil
+	}
+	refs := make([]UpstreamSyncLocalGroupRef, 0, len(local.groups))
+	for i := range local.groups {
+		g := local.groups[i]
+		refs = append(refs, UpstreamSyncLocalGroupRef{
+			ID:       g.ID,
+			Name:     g.Name,
+			Platform: g.Platform,
+			Status:   g.Status,
+		})
+	}
+	sort.SliceStable(refs, func(i, j int) bool { return refs[i].ID < refs[j].ID })
+	return refs
 }
 
 func buildGroupItem(

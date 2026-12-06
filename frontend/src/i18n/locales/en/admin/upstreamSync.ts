@@ -12,6 +12,15 @@ export default {
       passwordPlaceholder: 'Leave empty to keep the saved password',
       markup: 'Markup',
       markupHint: 'Local price = upstream cost × markup. It must be greater than 1, otherwise you lose money.',
+      prefix: 'Upstream prefix',
+      prefixHint:
+        '2-12 letters, digits, underscores or hyphens. New group names are prefixed with [prefix] so multiple upstreams stay distinguishable.',
+      name: 'Upstream name',
+      nameHint: 'Leave empty to use the upstream domain',
+      addUpstream: 'Add upstream',
+      deleteUpstream: 'Delete this upstream',
+      deleted: 'Upstream deleted',
+      deleteFailed: 'Failed to delete',
       save: 'Save settings',
       saved: 'Settings saved',
       saveFailed: 'Failed to save settings',
@@ -39,7 +48,12 @@ export default {
       update: 'Update',
       unchanged: 'Unchanged',
       unmapped: 'Unmapped',
-      disable: 'Disable suggested'
+      disable: 'Disable suggested',
+      delete: 'Delete',
+      missing: 'Watching',
+      unsupported: 'Platform unsupported',
+      skip: 'Skip',
+      smokeTest: 'Smoke-test new accounts'
     },
     plan: {
       upstream: 'Upstream',
@@ -64,7 +78,12 @@ export default {
       createNew: 'Create new group',
       bindTo: 'Bind to existing group',
       confirmText: 'Confirm name and description',
-      confirmed: 'Text confirmed'
+      confirmed: 'Text confirmed',
+      impact:
+        'Impact: {keys} bound key(s), {subs} subscription(s), {requests} request(s) in the last 30 days. Deleting directly invalidates keys and cascades subscriptions.',
+      migrateTo: 'Migrate to',
+      migrateNone: 'Select a migration target',
+      noBinding: 'This group has no bound keys or subscriptions and can be deleted directly.'
     },
     accounts: {
       matchedBy: 'Matched by',
@@ -104,7 +123,10 @@ export default {
       title: 'Sync result',
       done: 'Sync completed',
       partialFailed: '{count} item(s) failed, see details',
-      failed: 'Sync failed'
+      failed: 'Sync failed',
+      smokeTitle: 'Smoke test',
+      smokeOk: 'passed',
+      smokeCost: 'This verification cost about ${cost}'
     }
   }
 }

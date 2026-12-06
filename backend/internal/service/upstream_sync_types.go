@@ -290,6 +290,14 @@ type UpstreamSyncUpstreamInfo struct {
 	ModelCount int              `json:"model_count"`
 }
 
+// UpstreamSyncLocalGroupRef 本地分组引用（删除分组时选择迁移目标用）。
+type UpstreamSyncLocalGroupRef struct {
+	ID       int64  `json:"id"`
+	Name     string `json:"name"`
+	Platform string `json:"platform"`
+	Status   string `json:"status"`
+}
+
 // UpstreamSyncPlan 一次预览的完整差异结果。
 type UpstreamSyncPlan struct {
 	GeneratedAt time.Time                       `json:"generated_at"`
@@ -302,7 +310,9 @@ type UpstreamSyncPlan struct {
 	Models      []UpstreamSyncModelItem         `json:"models"`
 	Pricing     []UpstreamSyncPricingItem       `json:"pricing"`
 	Plaza       []UpstreamSyncPlazaGroupPreview `json:"plaza"`
-	Warnings    []string                        `json:"warnings,omitempty"`
+	// LocalGroups 本地分组清单，供「删除分组前迁移 key 与订阅」时选择目标。
+	LocalGroups []UpstreamSyncLocalGroupRef `json:"local_groups,omitempty"`
+	Warnings    []string                    `json:"warnings,omitempty"`
 }
 
 // UpstreamSyncTestResult 连接测试结果。

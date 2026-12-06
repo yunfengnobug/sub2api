@@ -11,6 +11,14 @@ export default {
       passwordPlaceholder: '留空表示保留已保存的密码',
       markup: '加价倍率',
       markupHint: '本地售价 = 上游成本 × 该倍率，必须大于 1，否则会亏本。',
+      prefix: '上游前缀',
+      prefixHint: '2~12 位字母、数字、下划线或连字符；新建分组名会统一加上 [前缀]，多个上游靠它区分。',
+      name: '上游名称',
+      nameHint: '留空则用上游域名',
+      addUpstream: '新增上游',
+      deleteUpstream: '删除该上游',
+      deleted: '上游配置已删除',
+      deleteFailed: '删除失败',
       save: '保存配置',
       saved: '配置已保存',
       saveFailed: '保存失败',
@@ -38,7 +46,12 @@ export default {
       update: '修改',
       unchanged: '无变化',
       unmapped: '未绑定',
-      disable: '建议停用'
+      disable: '建议停用',
+      delete: '删除',
+      missing: '观察中',
+      unsupported: '平台未适配',
+      skip: '跳过',
+      smokeTest: '冒烟验证新建账号'
     },
     plan: {
       upstream: '上游',
@@ -63,7 +76,11 @@ export default {
       createNew: '新建分组',
       bindTo: '绑定到已有分组',
       confirmText: '确认名称与描述',
-      confirmed: '文案已确认'
+      confirmed: '文案已确认',
+      impact: '影响面：绑定 {keys} 个密钥、{subs} 个订阅，近 30 天 {requests} 次请求。直接删除会让密钥失效、订阅被连带删除。',
+      migrateTo: '迁移到',
+      migrateNone: '请选择迁移目标',
+      noBinding: '该分组没有绑定密钥或订阅，可以直接删除。'
     },
     accounts: {
       matchedBy: '匹配方式',
@@ -102,7 +119,10 @@ export default {
       title: '同步结果',
       done: '同步完成',
       partialFailed: '有 {count} 项执行失败，请查看明细',
-      failed: '同步失败'
+      failed: '同步失败',
+      smokeTitle: '冒烟验证',
+      smokeOk: '通过',
+      smokeCost: '本次验证消耗约 ${cost}'
     }
   }
 }
