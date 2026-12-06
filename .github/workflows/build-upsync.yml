@@ -1,0 +1,131 @@
+name: Build Upstream-Sync Binary
+
+# 用途：在 GitHub 上完成「前端构建 + Go 交叉编译（内嵌前端）」，
+# 产出可直接 scp 到服务器的 Linux 二进制与资源包，避免占用本机编译资源。
+#
+# 产物：sub2api-upsync-linux-amd64.tar.gz（内含 sub2api / resources / sub2api.sha256）
+#       sub2api-upsync-linux-amd64.tar.gz.sha256
+# 部署：下载 artifact -> 校验 sha256 -> scp -> docker build 衍生镜像（FROM 官方 0.2.27）
+# 回滚：compose 的 image 改回 weishaw/sub2api:0.2.27
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: '要构建的分支 / 标签 / 提交（留空则用触发分支）'
+        required: false
+        default: ''
+        type: string
+      run_tests:
+        description: '构建前跑上游同步相关单测'
+        required: false
+        default: true
+        type: boolean
+  push:
+    branches:
+      - 'feat/upstream-sync-v0227'
+      - 'feat/upstream-sync'
+
+concurrency:
+  group: upsync-build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build linux/amd64 (frontend embedded)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      # ---------- 前端 ----------
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: pnpm install --frozen-lockfile
+
+      - name: Build frontend (i18n check + typecheck + vite build)
+        working-directory: frontend
+        run: pnpm run build
+
+      - name: Verify embedded frontend output
+        run: test -f backend/internal/web/dist/index.html
+
+      # ---------- 后端 ----------
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: backend/go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: backend/go.sum
+
+      - name: Verify Go version
+        run: go version | grep -q 'go1.27.4'
+
+      - name: Unit tests (upstream sync)
+        if: ${{ inputs.run_tests != false }}
+        working-directory: backend
+        run: go test ./internal/service/ -run 'UpstreamSync|DetectUpstream|DiffPricing|NormalizeUpstream|BuildIdentity|RoundRate|NameSimilarity' -count=1
+
+      - name: Build linux/amd64 binary with embedded frontend
+        working-directory: backend
+        env:
+          CGO_ENABLED: '0'
+          GOOS: linux
+          GOARCH: amd64
+        run: |
+          set -euo pipefail
+          VERSION="$(cat cmd/server/VERSION)"
+          SHORT_SHA="$(git rev-parse --short=9 HEAD)"
+          BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          go build -tags embed -trimpath \
+            -ldflags="-s -w -X main.Version=${VERSION} -X main.Commit=${SHORT_SHA} -X main.Date=${BUILD_DATE} -X main.BuildType=release" \
+            -o "$GITHUB_WORKSPACE/dist/sub2api" ./cmd/server
+          echo "version=${VERSION} commit=${SHORT_SHA} date=${BUILD_DATE}"
+
+      - name: Smoke test the binary
+        run: |
+          set -euo pipefail
+          chmod 755 dist/sub2api
+          ./dist/sub2api --version
+
+      # ---------- 打包 ----------
+      - name: Package artifact
+        run: |
+          set -euo pipefail
+          cp -R backend/resources dist/resources
+          ( cd dist && sha256sum sub2api > sub2api.sha256 )
+          tar -czf sub2api-upsync-linux-amd64.tar.gz -C dist sub2api resources sub2api.sha256
+          sha256sum sub2api-upsync-linux-amd64.tar.gz | tee sub2api-upsync-linux-amd64.tar.gz.sha256
+          ls -lh sub2api-upsync-linux-amd64.tar.gz
+          echo "--- binary checksum ---"
+          cat dist/sub2api.sha256
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: sub2api-upsync-linux-amd64
+          path: |
+            sub2api-upsync-linux-amd64.tar.gz
+            sub2api-upsync-linux-amd64.tar.gz.sha256
+          retention-days: 7
+          if-no-files-found: error
