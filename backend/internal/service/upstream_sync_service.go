@@ -492,6 +492,10 @@ func (s *UpstreamSyncService) Preview(ctx context.Context) (*UpstreamSyncPlan, e
 		plan.Groups = append(plan.Groups, item)
 		stored := plan.Groups[len(plan.Groups)-1]
 		groupItemByUpstreamID[bundle.Group.ID] = &stored
+		if item.Action == "unsupported" {
+			// 未适配平台不会写入任何东西，模型与定价差异没有意义。
+			continue
+		}
 		plan.Models = append(plan.Models, buildModelItem(bundle, local, state))
 		plan.Pricing = append(plan.Pricing, buildPricingItem(bundle, local, state))
 		plan.Upstream.ModelCount += len(bundle.Models)
@@ -550,6 +554,38 @@ func buildGroupItem(
 		TargetRate:      roundRate(bundle.Group.RateMultiplier * cfg.Markup),
 		ModelCount:      len(bundle.Models),
 		KeyCount:        len(bundle.Keys),
+	}
+
+	// 本地未适配的平台一律 fail-loud：既不新建分组 / 渠道 / 账号，也不改动已有绑定。
+	// 兜底猜测 base_url 的后果不是报错，而是静默上线一个必然 404 的账号。
+	profile, platformSupported := upstreamSyncPlatformProfileFor(bundle.Group.Platform)
+	if !platformSupported {
+		item.Action = "unsupported"
+		item.Warnings = append(item.Warnings, fmt.Sprintf(
+			"本地尚未适配 %s 平台，已跳过该分组（不会创建分组、渠道与账号）",
+			upstreamSyncPlatformLabel(bundle.Group.Platform)))
+		if link := state.Groups[strconv.FormatInt(bundle.Group.ID, 10)]; link != nil {
+			if g := local.groupByID[link.LocalGroupID]; g != nil {
+				id := g.ID
+				item.LocalGroupID = &id
+				item.CurrentRate = &g.RateMultiplier
+				item.IsExclusive = g.IsExclusive
+				item.Text = UpstreamSyncText{
+					CurrentName:         g.Name,
+					CurrentDescription:  g.Description,
+					UpstreamName:        bundle.Group.Name,
+					UpstreamDescription: bundle.Group.Description,
+				}
+				item.Warnings = append(item.Warnings,
+					"该分组已有本地绑定，但上游平台已变成本地未适配的平台；本地分组保持原样，请人工确认后再处理")
+			}
+		}
+		return item
+	}
+	if !profile.Verified {
+		item.Warnings = append(item.Warnings, fmt.Sprintf(
+			"%s 平台的转发参数尚未在生产实测，建议同步时开启冒烟验证",
+			upstreamSyncPlatformLabel(bundle.Group.Platform)))
 	}
 
 	link := state.Groups[strconv.FormatInt(bundle.Group.ID, 10)]
@@ -919,9 +955,17 @@ func buildAccountItems(
 			item.MatchedBy = "密钥一致"
 		}
 
-		if groupItem := groupItems[key.GroupID]; groupItem != nil && groupItem.LocalGroupID != nil {
-			target := *groupItem.LocalGroupID
-			item.TargetGroupID = &target
+		if groupItem := groupItems[key.GroupID]; groupItem != nil {
+			if groupItem.Action == "unsupported" {
+				item.Action = "skip"
+				item.Warnings = append(item.Warnings, "所属分组的平台本地尚未适配，已跳过该 key（不会创建或改动账号）")
+				items = append(items, item)
+				continue
+			}
+			if groupItem.LocalGroupID != nil {
+				target := *groupItem.LocalGroupID
+				item.TargetGroupID = &target
+			}
 		}
 
 		if matched == nil {
@@ -976,7 +1020,7 @@ func buildAccountItems(
 func buildPlazaPreview(plan *UpstreamSyncPlan, local *upstreamSyncLocal) []UpstreamSyncPlazaGroupPreview {
 	preview := make([]UpstreamSyncPlazaGroupPreview, 0, len(plan.Groups))
 	for _, item := range plan.Groups {
-		if item.Action == "disable" {
+		if item.Action == "disable" || item.Action == "unsupported" {
 			continue
 		}
 		entry := UpstreamSyncPlazaGroupPreview{
@@ -1006,10 +1050,23 @@ func buildPlazaPreview(plan *UpstreamSyncPlan, local *upstreamSyncLocal) []Upstr
 
 func collectPlanWarnings(plan *UpstreamSyncPlan, up *upstreamSyncUpstream, local *upstreamSyncLocal, cfg *UpstreamSyncConfig) []string {
 	warnings := make([]string, 0, 4)
+	unsupported := map[string]int{}
 	for _, item := range plan.Groups {
-		if item.Action == "unmapped" {
+		switch item.Action {
+		case "unmapped":
 			warnings = append(warnings, fmt.Sprintf("上游分组「%s」尚未绑定本地分组", item.Upstream.Name))
+		case "unsupported":
+			unsupported[upstreamSyncPlatformLabel(item.Upstream.Platform)]++
 		}
+	}
+	// map 遍历顺序不稳定，按平台名排序保证告警顺序可复现。
+	platforms := make([]string, 0, len(unsupported))
+	for platform := range unsupported {
+		platforms = append(platforms, platform)
+	}
+	sort.Strings(platforms)
+	for _, platform := range platforms {
+		warnings = append(warnings, fmt.Sprintf("本地尚未适配 %s 平台，已跳过 %d 个上游分组", platform, unsupported[platform]))
 	}
 	for _, item := range plan.Models {
 		if len(item.Removed) > 0 {
@@ -1375,6 +1432,11 @@ func (s *UpstreamSyncService) applyGroupDecision(
 			outcome.Message = "上游不存在该分组"
 			return outcome
 		}
+		if !upstreamSyncPlatformSupported(bundle.Group.Platform) {
+			outcome.Status = "failed"
+			outcome.Message = "本地尚未适配该分组的平台（" + upstreamSyncPlatformLabel(bundle.Group.Platform) + "），已拒绝写入"
+			return outcome
+		}
 		name := strings.TrimSpace(decision.Name)
 		if name == "" {
 			outcome.Status = "failed"
@@ -1433,6 +1495,11 @@ func (s *UpstreamSyncService) applyGroupDecision(
 		if bundle == nil {
 			outcome.Status = "failed"
 			outcome.Message = "上游不存在该分组"
+			return outcome
+		}
+		if !upstreamSyncPlatformSupported(bundle.Group.Platform) {
+			outcome.Status = "failed"
+			outcome.Message = "本地尚未适配该分组的平台（" + upstreamSyncPlatformLabel(bundle.Group.Platform) + "），已拒绝写入"
 			return outcome
 		}
 		if decision.LocalGroupID == nil {
@@ -1828,6 +1895,18 @@ func (s *UpstreamSyncService) applyAccountDecision(
 			return outcome
 		}
 		platform := resolveUpstreamSyncAccountPlatform(local, up, key.GroupID, groupID)
+		// 既要看解析出的账号平台，也要看上游分组当前平台：上游把分组平台改成
+		// 本地未适配的平台后，不能因为本地旧分组还是 openai 就继续建账号。
+		if bundle := up.byID[key.GroupID]; bundle != nil && !upstreamSyncPlatformSupported(bundle.Group.Platform) {
+			outcome.Status = "failed"
+			outcome.Message = "上游分组平台（" + upstreamSyncPlatformLabel(bundle.Group.Platform) + "）本地尚未适配，已拒绝创建账号"
+			return outcome
+		}
+		if !upstreamSyncPlatformSupported(platform) {
+			outcome.Status = "failed"
+			outcome.Message = "本地尚未适配该账号的平台（" + upstreamSyncPlatformLabel(platform) + "），已拒绝创建"
+			return outcome
+		}
 		if dryRun {
 			outcome.Status = "applied"
 			outcome.Message = fmt.Sprintf("演练：将新建账号「%s」并绑定分组 %d", key.Name, groupID)

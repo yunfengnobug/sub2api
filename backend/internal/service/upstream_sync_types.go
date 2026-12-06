@@ -178,7 +178,7 @@ type UpstreamSyncCandidate struct {
 // UpstreamSyncGroupItem 分组维度的差异条目。
 type UpstreamSyncGroupItem struct {
 	UpstreamGroupID int64                   `json:"upstream_group_id"`
-	Action          string                  `json:"action"` // create / update / unchanged / unmapped
+	Action          string                  `json:"action"` // create / update / unchanged / unmapped / disable / unsupported
 	Upstream        UpstreamSyncGroup       `json:"upstream"`
 	Markup          float64                 `json:"markup"`
 	TargetRate      float64                 `json:"target_rate"`
@@ -197,7 +197,7 @@ type UpstreamSyncGroupItem struct {
 // UpstreamSyncAccountItem 账号（上游 key）维度的差异条目。
 type UpstreamSyncAccountItem struct {
 	UpstreamKeyID    int64                `json:"upstream_key_id"`
-	Action           string               `json:"action"` // create / update / unchanged / disable
+	Action           string               `json:"action"` // create / update / unchanged / disable / skip
 	UpstreamKeyName  string               `json:"upstream_key_name"`
 	UpstreamGroupID  int64                `json:"upstream_group_id"`
 	UpstreamStatus   string               `json:"upstream_status"`

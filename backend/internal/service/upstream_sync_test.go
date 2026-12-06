@@ -181,15 +181,9 @@ func TestRoundRateAndAlmostEqual(t *testing.T) {
 	}
 }
 
-func TestUpstreamSyncHostAndBaseURL(t *testing.T) {
+func TestUpstreamSyncHost(t *testing.T) {
 	if got := upstreamSyncHost("https://relay.example.com/"); got != "relay.example.com" {
 		t.Fatalf("host 解析错误: %s", got)
-	}
-	if got := upstreamSyncAPIBaseURL("https://relay.example.com/"); got != "https://relay.example.com/v1" {
-		t.Fatalf("base_url 拼接错误: %s", got)
-	}
-	if got := upstreamSyncAPIBaseURL("https://relay.example.com/v1"); got != "https://relay.example.com/v1" {
-		t.Fatalf("base_url 不应重复拼接: %s", got)
 	}
 }
 
@@ -213,6 +207,108 @@ func TestUpstreamSyncAccountBaseURLPerPlatform(t *testing.T) {
 		if got := upstreamSyncAccountBaseURL(c.baseURL, c.platform); got != c.want {
 			t.Fatalf("base=%q platform=%q got=%q want=%q", c.baseURL, c.platform, got, c.want)
 		}
+	}
+}
+
+// 平台适配表必须 fail-loud：表里没有的平台不能给出任何 base_url / UA，
+// 否则会静默上线一个必然 404 的账号。
+func TestUpstreamSyncPlatformProfileFailLoud(t *testing.T) {
+	if !upstreamSyncPlatformSupported(PlatformOpenAI) || !upstreamSyncPlatformSupported(PlatformAnthropic) {
+		t.Fatal("openai / anthropic 必须已适配")
+	}
+	// 大小写与空白不影响判定。
+	if !upstreamSyncPlatformSupported("  Anthropic ") {
+		t.Fatal("平台名大小写与空白应被忽略")
+	}
+
+	for _, platform := range []string{"", "   ", "sora", "unknown_vendor"} {
+		if upstreamSyncPlatformSupported(platform) {
+			t.Fatalf("未注册的平台 %q 不应被判为已适配", platform)
+		}
+		if got := upstreamSyncAccountBaseURL("https://relay.example.com", platform); got != "" {
+			t.Fatalf("未适配平台 %q 不应生成 base_url，实际 %q", platform, got)
+		}
+		if got := upstreamSyncAccountUserAgent(platform); got != "" {
+			t.Fatalf("未适配平台 %q 不应生成 User-Agent，实际 %q", platform, got)
+		}
+	}
+
+	// 已注册的平台必须三项齐全，否则转发必然失败。
+	for platform, profile := range upstreamSyncPlatformProfiles {
+		if profile.ProbePath == "" || profile.AuthStyle == "" || profile.UserAgent == "" {
+			t.Fatalf("平台 %q 的适配参数不完整: %+v", platform, profile)
+		}
+	}
+}
+
+// gemini 走 /v1beta/models/{model}:generateContent，base_url 必须是根域；
+// 配置里若已带 /v1 或 /v1beta 都要先剥掉，避免拼出重复路径。
+func TestUpstreamSyncAccountBaseURLStripsProtocolSuffix(t *testing.T) {
+	cases := []struct {
+		baseURL  string
+		platform string
+		want     string
+	}{
+		{"https://relay.example.com", PlatformGemini, "https://relay.example.com"},
+		{"https://relay.example.com/v1", PlatformGemini, "https://relay.example.com"},
+		{"https://relay.example.com/v1beta", PlatformGemini, "https://relay.example.com"},
+		{"https://relay.example.com/v1beta/", PlatformGemini, "https://relay.example.com"},
+		{"https://relay.example.com/v1beta", PlatformOpenAI, "https://relay.example.com/v1"},
+	}
+	for _, c := range cases {
+		if got := upstreamSyncAccountBaseURL(c.baseURL, c.platform); got != c.want {
+			t.Fatalf("base=%q platform=%q got=%q want=%q", c.baseURL, c.platform, got, c.want)
+		}
+	}
+}
+
+// 未适配平台的上游分组必须被标记为 unsupported 并跳过，不能给出候选分组，
+// 也不能因为已有本地绑定就被静默改写。
+func TestBuildGroupItemMarksUnsupportedPlatform(t *testing.T) {
+	bundle := &upstreamSyncBundle{
+		Group: UpstreamSyncGroup{ID: 77, Name: "Sora 视频", Platform: "sora"},
+		Models: []UpstreamSyncPlazaModel{
+			{Name: "sora-2", Pricing: &ChannelModelPricing{BillingMode: BillingModeToken, InputPrice: f64(1e-6)}},
+		},
+	}
+	local := &upstreamSyncLocal{
+		groupByID:      map[int64]*Group{},
+		channelByGroup: map[int64]*Channel{},
+	}
+	state := &UpstreamSyncState{Groups: map[string]*UpstreamSyncGroupLink{}, Accounts: map[string]*UpstreamSyncAccountLink{}}
+	cfg := &UpstreamSyncConfig{BaseURL: "https://relay.example.com", Markup: UpstreamSyncDefaultMarkup}
+
+	item := buildGroupItem(bundle, local, state, cfg, map[int64]bool{})
+	if item.Action != "unsupported" {
+		t.Fatalf("未适配平台应标记为 unsupported，实际 %q", item.Action)
+	}
+	if len(item.Candidates) != 0 {
+		t.Fatalf("未适配平台不应推荐候选分组: %+v", item.Candidates)
+	}
+	if len(item.Warnings) == 0 {
+		t.Fatal("未适配平台必须给出告警")
+	}
+}
+
+// 平台参数尚未实测时允许同步，但必须提示管理员开启冒烟验证。
+func TestBuildGroupItemWarnsOnUnverifiedPlatform(t *testing.T) {
+	bundle := &upstreamSyncBundle{
+		Group: UpstreamSyncGroup{ID: 78, Name: "Kimi", Platform: PlatformKimi},
+	}
+	local := &upstreamSyncLocal{
+		groupByID:      map[int64]*Group{},
+		channelByGroup: map[int64]*Channel{},
+	}
+	state := &UpstreamSyncState{Groups: map[string]*UpstreamSyncGroupLink{}, Accounts: map[string]*UpstreamSyncAccountLink{}}
+	cfg := &UpstreamSyncConfig{BaseURL: "https://relay.example.com", Markup: UpstreamSyncDefaultMarkup}
+
+	item := buildGroupItem(bundle, local, state, cfg, map[int64]bool{})
+	if item.Action == "unsupported" {
+		t.Fatal("已注册的平台不应被判为 unsupported")
+	}
+	joined := strings.Join(item.Warnings, " ")
+	if !strings.Contains(joined, "尚未在生产实测") {
+		t.Fatalf("未实测平台应给出告警: %+v", item.Warnings)
 	}
 }
 

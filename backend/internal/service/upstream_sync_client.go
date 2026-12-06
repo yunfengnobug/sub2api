@@ -167,46 +167,7 @@ func (c *upstreamSyncClient) fetchPlaza(ctx context.Context, token string) (*ups
 	return &data, nil
 }
 
-// upstreamSyncAPIBaseURL 返回 OpenAI 兼容平台的 base_url（上游根域 + /v1）。
-func upstreamSyncAPIBaseURL(baseURL string) string {
-	trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/")
-	if trimmed == "" {
-		return ""
-	}
-	if strings.HasSuffix(trimmed, "/v1") {
-		return trimmed
-	}
-	return trimmed + "/v1"
-}
-
-// upstreamSyncAccountBaseURL 返回写入账号凭据的 base_url，按账号平台区分。
-//
-// 本地出站 URL 的拼法随平台不同：
-//   - OpenAI 兼容平台：{base}/chat/completions，因此 base 必须是「根域 + /v1」；
-//   - 原生 Anthropic 平台：{base}/v1/messages（见 buildAnthropicMessagesURL），
-//     因此 base 必须是**根域**。若仍带 /v1，会拼出 /v1/v1/messages 导致上游 404。
-func upstreamSyncAccountBaseURL(baseURL, platform string) string {
-	if strings.EqualFold(strings.TrimSpace(platform), PlatformAnthropic) {
-		trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/")
-		if trimmed == "" {
-			return ""
-		}
-		return strings.TrimSuffix(trimmed, "/v1")
-	}
-	return upstreamSyncAPIBaseURL(baseURL)
-}
-
-// upstreamSyncAccountUserAgent 返回转发到上游时使用的 User-Agent。
-//
-// 上游站点前置 Cloudflare：实测不带 User-Agent 的请求一律返回
-// 「error code: 1010」（按浏览器签名拦截），带上任意常规 UA 即可通过。
-// sub2api 只对 OAuth 账号注入 Claude Code 指纹头，api_key 账号需要显式覆写。
-func upstreamSyncAccountUserAgent(platform string) string {
-	if strings.EqualFold(strings.TrimSpace(platform), PlatformAnthropic) {
-		return "claude-cli/1.0.60 (external, cli)"
-	}
-	return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
-}
+// 平台相关的 base_url / User-Agent 规则见 upstream_sync_platform.go。
 
 // upstreamSyncHost 从配置的上游地址里取出主机名，用于文案泄露检测。
 func upstreamSyncHost(baseURL string) string {
