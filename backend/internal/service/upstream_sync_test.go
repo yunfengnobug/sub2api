@@ -193,6 +193,29 @@ func TestUpstreamSyncHostAndBaseURL(t *testing.T) {
 	}
 }
 
+// Anthropic 平台本地按 {base}/v1/messages 拼路径，base_url 必须是根域，
+// 否则会拼出 /v1/v1/messages 导致上游 404。
+func TestUpstreamSyncAccountBaseURLPerPlatform(t *testing.T) {
+	cases := []struct {
+		baseURL  string
+		platform string
+		want     string
+	}{
+		{"https://relay.example.com/", PlatformOpenAI, "https://relay.example.com/v1"},
+		{"https://relay.example.com/v1", PlatformOpenAI, "https://relay.example.com/v1"},
+		{"https://relay.example.com/", PlatformAnthropic, "https://relay.example.com"},
+		{"https://relay.example.com/v1", PlatformAnthropic, "https://relay.example.com"},
+		{"https://relay.example.com/v1/", PlatformAnthropic, "https://relay.example.com"},
+		{"https://relay.example.com", "Anthropic", "https://relay.example.com"},
+		{"", PlatformAnthropic, ""},
+	}
+	for _, c := range cases {
+		if got := upstreamSyncAccountBaseURL(c.baseURL, c.platform); got != c.want {
+			t.Fatalf("base=%q platform=%q got=%q want=%q", c.baseURL, c.platform, got, c.want)
+		}
+	}
+}
+
 func TestNameSimilarity(t *testing.T) {
 	if got := nameSimilarity("【长期稳定】GPT- 官key", "长期稳定GPT官key"); got != 1 {
 		t.Fatalf("应判定为同名: %v", got)
@@ -203,6 +226,47 @@ func TestNameSimilarity(t *testing.T) {
 }
 
 func upstreamSyncIntPtr(v int) *int { return &v }
+
+// 并发保存状态时，后保存的请求不能把另一方刚写入的映射清掉。
+func TestMergeUpstreamSyncLinks(t *testing.T) {
+	state := &UpstreamSyncState{
+		Groups:   map[string]*UpstreamSyncGroupLink{"46": {UpstreamGroupID: 46, LocalGroupID: 4}},
+		Accounts: map[string]*UpstreamSyncAccountLink{"1610": {UpstreamKeyID: 1610, LocalAccountID: 9}},
+	}
+	stored := &UpstreamSyncState{
+		Groups: map[string]*UpstreamSyncGroupLink{
+			"46":  {UpstreamGroupID: 46, LocalGroupID: 4, LastMarkup: 1.5},
+			"74":  {UpstreamGroupID: 74, LocalGroupID: 3},
+			"999": {UpstreamGroupID: 999, LocalGroupID: 404}, // 本地分组已不存在
+		},
+		Accounts: map[string]*UpstreamSyncAccountLink{
+			"1610": {UpstreamKeyID: 1610, LocalAccountID: 9},
+			"1611": {UpstreamKeyID: 1611, LocalAccountID: 7},
+		},
+	}
+
+	mergeUpstreamSyncLinks(state, stored, map[int64]bool{3: true, 4: true}, map[string]bool{"74": true})
+
+	// 本次已写入的映射以本次为准，不被存储覆盖。
+	if state.Groups["46"].LastMarkup != 0 {
+		t.Fatalf("本次写入的映射不应被存储覆盖: %+v", state.Groups["46"])
+	}
+	// 显式解除映射的分组不复活。
+	if _, ok := state.Groups["74"]; ok {
+		t.Fatal("已解除映射的分组不应被复活")
+	}
+	// 指向已删除本地分组的映射不合并。
+	if _, ok := state.Groups["999"]; ok {
+		t.Fatal("悬空映射不应合并")
+	}
+	// 存储里本次没碰过的账号映射要补进来。
+	if link := state.Accounts["1611"]; link == nil || link.LocalAccountID != 7 {
+		t.Fatalf("存储中的账号映射应合并: %+v", state.Accounts)
+	}
+	if len(state.Groups) != 1 || len(state.Accounts) != 2 {
+		t.Fatalf("合并结果数量不对: groups=%d accounts=%d", len(state.Groups), len(state.Accounts))
+	}
+}
 
 // upstreamSyncStubSettings 是只实现 SettingRepository 的最小桩，用于验证配置读取的容错。
 type upstreamSyncStubSettings struct {

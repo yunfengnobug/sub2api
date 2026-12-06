@@ -209,7 +209,7 @@ func (c *upstreamSyncClient) listModels(ctx context.Context, apiKey string) ([]s
 	return models, nil
 }
 
-// upstreamSyncAPIBaseURL 返回写入账号凭据的 base_url（上游根域 + /v1）。
+// upstreamSyncAPIBaseURL 返回 OpenAI 兼容平台的 base_url（上游根域 + /v1）。
 func upstreamSyncAPIBaseURL(baseURL string) string {
 	trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if trimmed == "" {
@@ -219,6 +219,23 @@ func upstreamSyncAPIBaseURL(baseURL string) string {
 		return trimmed
 	}
 	return trimmed + "/v1"
+}
+
+// upstreamSyncAccountBaseURL 返回写入账号凭据的 base_url，按账号平台区分。
+//
+// 本地出站 URL 的拼法随平台不同：
+//   - OpenAI 兼容平台：{base}/chat/completions，因此 base 必须是「根域 + /v1」；
+//   - 原生 Anthropic 平台：{base}/v1/messages（见 buildAnthropicMessagesURL），
+//     因此 base 必须是**根域**。若仍带 /v1，会拼出 /v1/v1/messages 导致上游 404。
+func upstreamSyncAccountBaseURL(baseURL, platform string) string {
+	if strings.EqualFold(strings.TrimSpace(platform), PlatformAnthropic) {
+		trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+		if trimmed == "" {
+			return ""
+		}
+		return strings.TrimSuffix(trimmed, "/v1")
+	}
+	return upstreamSyncAPIBaseURL(baseURL)
 }
 
 // upstreamSyncHost 从配置的上游地址里取出主机名，用于文案泄露检测。

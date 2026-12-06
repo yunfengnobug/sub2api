@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
@@ -33,6 +34,12 @@ type UpstreamSyncService struct {
 	admin       AdminService
 	channelSvc  *ChannelService
 	channelRepo ChannelRepository
+	// applyMu 串行化 Apply 写入。
+	//
+	// 页面上的「同步分组 / 同步账号 / 同步模型 / 同步定价」是各自独立的请求，
+	// 并发时每个请求都会先读到同一份旧状态再整份覆盖保存，后保存的那次会把
+	// 另一方刚写入的映射清掉（曾导致生产环境分组映射全部丢失）。
+	applyMu sync.Mutex
 }
 
 // NewUpstreamSyncService 创建上游同步服务。
@@ -946,7 +953,7 @@ func buildAccountItems(
 			})
 		}
 		if base := strings.TrimSpace(matched.GetCredential("base_url")); base != "" {
-			expected := upstreamSyncAPIBaseURL(cfg.BaseURL)
+			expected := upstreamSyncAccountBaseURL(cfg.BaseURL, matched.Platform)
 			if !strings.EqualFold(strings.TrimRight(base, "/"), expected) {
 				item.Warnings = append(item.Warnings, "账号 base_url 与当前上游地址不一致，同步时不会自动修改")
 			}
@@ -1180,12 +1187,23 @@ func (s *UpstreamSyncService) Apply(ctx context.Context, req *UpstreamSyncApplyR
 	if err != nil {
 		return nil, err
 	}
+
+	// 整个写入过程串行化，避免并发请求互相覆盖状态。
+	s.applyMu.Lock()
+	defer s.applyMu.Unlock()
+
 	state := s.loadState(ctx)
 
 	result := &UpstreamSyncApplyResult{
 		DryRun:   req.DryRun,
 		Groups:   make([]UpstreamSyncApplyOutcome, 0, len(req.Groups)),
 		Accounts: make([]UpstreamSyncApplyOutcome, 0, len(req.Accounts)),
+	}
+
+	// 记录本次显式解除映射的分组，保存时不要被存储里的旧值复活。
+	groupsBefore := make(map[string]bool, len(state.Groups))
+	for key := range state.Groups {
+		groupsBefore[key] = true
 	}
 
 	// 分组先落地，账号需要引用新建的分组。
@@ -1201,12 +1219,89 @@ func (s *UpstreamSyncService) Apply(ctx context.Context, req *UpstreamSyncApplyR
 	}
 
 	if !req.DryRun {
+		removedGroups := make(map[string]bool)
+		for key := range groupsBefore {
+			if _, ok := state.Groups[key]; !ok {
+				removedGroups[key] = true
+			}
+		}
 		state.LastSyncAt = time.Now()
-		if err := s.saveState(ctx, state); err != nil {
+		if err := s.saveState(ctx, s.mergeStoredState(ctx, state, removedGroups)); err != nil {
 			result.Errors = append(result.Errors, err.Error())
 		}
 	}
 	return result, nil
+}
+
+// mergeStoredState 把存储里最新、但本次请求没碰过的映射合并进来。
+//
+// 多实例部署下仍可能出现「另一个请求刚写入、本次请求读到的状态里没有」的映射，
+// 整份覆盖保存会把它清掉。合并时遵循两条规则：
+//   - 本次显式解除映射（unlink）的分组不复活；
+//   - 存储里指向已不存在本地分组的映射直接丢弃，避免预览出现悬空绑定。
+func (s *UpstreamSyncService) mergeStoredState(
+	ctx context.Context,
+	state *UpstreamSyncState,
+	removedGroups map[string]bool,
+) *UpstreamSyncState {
+	if s.settings == nil || state == nil {
+		return state
+	}
+	stored := s.loadState(ctx)
+	if len(stored.Groups) == 0 && len(stored.Accounts) == 0 {
+		return state
+	}
+
+	existingGroupIDs := map[int64]bool{}
+	if groups, err := s.admin.GetAllGroupsIncludingInactive(ctx); err == nil {
+		for i := range groups {
+			existingGroupIDs[groups[i].ID] = true
+		}
+	} else {
+		// 读不到本地分组时不做合并，避免误删映射。
+		return state
+	}
+
+	mergeUpstreamSyncLinks(state, stored, existingGroupIDs, removedGroups)
+	return state
+}
+
+// mergeUpstreamSyncLinks 把 stored 里本次没碰过的映射补进 state（纯函数，便于单测）。
+func mergeUpstreamSyncLinks(
+	state, stored *UpstreamSyncState,
+	existingGroupIDs map[int64]bool,
+	removedGroups map[string]bool,
+) {
+	if state == nil || stored == nil {
+		return
+	}
+	if state.Groups == nil {
+		state.Groups = map[string]*UpstreamSyncGroupLink{}
+	}
+	if state.Accounts == nil {
+		state.Accounts = map[string]*UpstreamSyncAccountLink{}
+	}
+	for key, link := range stored.Groups {
+		if link == nil || removedGroups[key] {
+			continue
+		}
+		if _, exists := state.Groups[key]; exists {
+			continue
+		}
+		if !existingGroupIDs[link.LocalGroupID] {
+			continue
+		}
+		state.Groups[key] = link
+	}
+	for key, link := range stored.Accounts {
+		if link == nil {
+			continue
+		}
+		if _, exists := state.Accounts[key]; exists {
+			continue
+		}
+		state.Accounts[key] = link
+	}
 }
 
 func (s *UpstreamSyncService) applyGroupDecision(
@@ -1747,7 +1842,7 @@ func (s *UpstreamSyncService) applyAccountDecision(
 			Name:                  name,
 			Platform:              platform,
 			Type:                  AccountTypeAPIKey,
-			Credentials:           map[string]any{"api_key": key.Key, "base_url": upstreamSyncAPIBaseURL(cfg.BaseURL)},
+			Credentials:           map[string]any{"api_key": key.Key, "base_url": upstreamSyncAccountBaseURL(cfg.BaseURL, platform)},
 			Extra:                 map[string]any{UpstreamSyncAccountKeyIDExtraKey: key.ID},
 			GroupIDs:              []int64{groupID},
 			Concurrency:           10,
