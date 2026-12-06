@@ -81,7 +81,9 @@ jobs:
         run: go version | grep -q 'go1.27.4'
 
       - name: Unit tests (upstream sync)
-        if: ${{ inputs.run_tests != false }}
+        # push 事件下 inputs 为空，而 GitHub 表达式里 null != false 会被判为假，
+        # 所以必须显式放行 push，否则主要触发路径上的测试门禁形同虚设。
+        if: ${{ github.event_name == 'push' || inputs.run_tests }}
         working-directory: backend
         run: go test ./internal/service/ -run 'UpstreamSync|DetectUpstream|DiffPricing|NormalizeUpstream|BuildIdentity|RoundRate|NameSimilarity' -count=1
 
