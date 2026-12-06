@@ -60,6 +60,7 @@ export default {
       current: 'current',
       include: 'Include in this sync',
       target: 'Write target',
+      skip: 'Skip for now',
       createNew: 'Create new group',
       bindTo: 'Bind to existing group',
       confirmText: 'Confirm name and description',

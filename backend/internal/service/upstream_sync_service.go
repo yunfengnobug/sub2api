@@ -704,10 +704,13 @@ func rankGroupCandidates(bundle *upstreamSyncBundle, local *upstreamSyncLocal, c
 			continue
 		}
 		candidates = append(candidates, UpstreamSyncCandidate{
-			LocalGroupID: g.ID,
-			Name:         g.Name,
-			Score:        math.Round(score*1000) / 1000,
-			Reason:       reason,
+			LocalGroupID:   g.ID,
+			Name:           g.Name,
+			Score:          math.Round(score*1000) / 1000,
+			Reason:         reason,
+			IsExclusive:    g.IsExclusive,
+			Description:    g.Description,
+			RateMultiplier: g.RateMultiplier,
 		})
 	}
 
@@ -1343,6 +1346,14 @@ func (s *UpstreamSyncService) applyGroupDecision(
 			return outcome
 		}
 		targetRate := roundRate(bundle.Group.RateMultiplier * cfg.Markup)
+
+		// 把专属分组改成公开会让受限内容出现在模型广场，必须在弹窗里显式确认，
+		// 不能因为上游的 is_exclusive 为 false 就被静默放开。
+		if decision.IsExclusive != nil && group.IsExclusive && !*decision.IsExclusive && !decision.ConfirmText {
+			outcome.Status = "failed"
+			outcome.Message = "该分组当前为专属分组，改为公开前必须先在弹窗中确认名称与描述"
+			return outcome
+		}
 
 		name := group.Name
 		description := group.Description
