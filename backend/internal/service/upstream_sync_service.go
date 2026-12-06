@@ -166,7 +166,9 @@ func (s *UpstreamSyncService) loadConfig(ctx context.Context) (*UpstreamSyncConf
 	}
 	setting, err := s.settings.Get(ctx, UpstreamSyncConfigSettingKey)
 	if err != nil {
-		if dbent.IsNotFound(err) {
+		// 首次使用还没有这条设置：仓储返回应用层 ErrSettingNotFound（404），
+		// ent 的 IsNotFound 判断不到，必须一并视为「空配置」，否则页面首次打开会报错。
+		if dbent.IsNotFound(err) || infraerrors.IsNotFound(err) {
 			return cfg, nil
 		}
 		return nil, fmt.Errorf("load upstream sync config: %w", err)
@@ -1731,17 +1733,17 @@ func (s *UpstreamSyncService) applyAccountDecision(
 			name = "key-" + strconv.FormatInt(key.ID, 10)
 		}
 		account, err := s.admin.CreateAccount(ctx, &CreateAccountInput{
-			Name:               name,
-			Platform:           platform,
-			Type:               AccountTypeAPIKey,
-			Credentials:        map[string]any{"api_key": key.Key, "base_url": upstreamSyncAPIBaseURL(cfg.BaseURL)},
-			Extra:              map[string]any{UpstreamSyncAccountKeyIDExtraKey: key.ID},
-			GroupIDs:           []int64{groupID},
-			Concurrency:        10,
-			Priority:           50,
-			ProbeEnabled:       &probe,
-			GroupSyncEnabled:   &groupSync,
-			SkipDefaultGroupBind: true,
+			Name:                  name,
+			Platform:              platform,
+			Type:                  AccountTypeAPIKey,
+			Credentials:           map[string]any{"api_key": key.Key, "base_url": upstreamSyncAPIBaseURL(cfg.BaseURL)},
+			Extra:                 map[string]any{UpstreamSyncAccountKeyIDExtraKey: key.ID},
+			GroupIDs:              []int64{groupID},
+			Concurrency:           10,
+			Priority:              50,
+			ProbeEnabled:          &probe,
+			GroupSyncEnabled:      &groupSync,
+			SkipDefaultGroupBind:  true,
 			SkipMixedChannelCheck: true,
 		})
 		if err != nil {
@@ -1885,13 +1887,13 @@ func intPtrEqual(a, b *int) bool {
 
 func intervalSummary(iv PricingInterval) map[string]any {
 	return map[string]any{
-		"min_tokens":         iv.MinTokens,
-		"max_tokens":         iv.MaxTokens,
-		"input_price":        iv.InputPrice,
-		"output_price":       iv.OutputPrice,
-		"cache_write_price":  iv.CacheWritePrice,
-		"cache_read_price":   iv.CacheReadPrice,
-		"per_request_price":  iv.PerRequestPrice,
+		"min_tokens":        iv.MinTokens,
+		"max_tokens":        iv.MaxTokens,
+		"input_price":       iv.InputPrice,
+		"output_price":      iv.OutputPrice,
+		"cache_write_price": iv.CacheWritePrice,
+		"cache_read_price":  iv.CacheReadPrice,
+		"per_request_price": iv.PerRequestPrice,
 	}
 }
 

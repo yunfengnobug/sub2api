@@ -51,8 +51,8 @@ type UpstreamSyncConfigInput struct {
 
 // UpstreamSyncState 上游同步的映射与上次快照，用于判断新增 / 修改 / 删除。
 type UpstreamSyncState struct {
-	LastSyncAt time.Time                          `json:"last_sync_at"`
-	Groups     map[string]*UpstreamSyncGroupLink  `json:"groups"`
+	LastSyncAt time.Time                           `json:"last_sync_at"`
+	Groups     map[string]*UpstreamSyncGroupLink   `json:"groups"`
 	Accounts   map[string]*UpstreamSyncAccountLink `json:"accounts"`
 }
 
@@ -193,18 +193,18 @@ type UpstreamSyncGroupItem struct {
 
 // UpstreamSyncAccountItem 账号（上游 key）维度的差异条目。
 type UpstreamSyncAccountItem struct {
-	UpstreamKeyID     int64                `json:"upstream_key_id"`
-	Action            string               `json:"action"` // create / update / unchanged / disable
-	UpstreamKeyName   string               `json:"upstream_key_name"`
-	UpstreamGroupID   int64                `json:"upstream_group_id"`
-	UpstreamStatus    string               `json:"upstream_status"`
-	LocalAccountID    *int64               `json:"local_account_id"`
-	LocalAccountName  string               `json:"local_account_name"`
-	LocalGroupIDs     []int64              `json:"local_group_ids"`
-	TargetGroupID     *int64               `json:"target_group_id"`
-	MatchedBy         string               `json:"matched_by"`
-	Changes           []UpstreamSyncChange `json:"changes"`
-	Warnings          []string             `json:"warnings,omitempty"`
+	UpstreamKeyID    int64                `json:"upstream_key_id"`
+	Action           string               `json:"action"` // create / update / unchanged / disable
+	UpstreamKeyName  string               `json:"upstream_key_name"`
+	UpstreamGroupID  int64                `json:"upstream_group_id"`
+	UpstreamStatus   string               `json:"upstream_status"`
+	LocalAccountID   *int64               `json:"local_account_id"`
+	LocalAccountName string               `json:"local_account_name"`
+	LocalGroupIDs    []int64              `json:"local_group_ids"`
+	TargetGroupID    *int64               `json:"target_group_id"`
+	MatchedBy        string               `json:"matched_by"`
+	Changes          []UpstreamSyncChange `json:"changes"`
+	Warnings         []string             `json:"warnings,omitempty"`
 }
 
 // UpstreamSyncModelItem 模型清单差异（只保留上游实际模型）。
@@ -230,22 +230,22 @@ type UpstreamSyncPricingItem struct {
 
 // UpstreamSyncPlazaGroupPreview 同步后模型广场的预期展示。
 type UpstreamSyncPlazaGroupPreview struct {
-	LocalGroupID  int64  `json:"local_group_id"`
-	Name          string `json:"name"`
-	Description   string `json:"description"`
-	IsExclusive   bool   `json:"is_exclusive"`
+	LocalGroupID   int64   `json:"local_group_id"`
+	Name           string  `json:"name"`
+	Description    string  `json:"description"`
+	IsExclusive    bool    `json:"is_exclusive"`
 	RateMultiplier float64 `json:"rate_multiplier"`
-	ModelCount    int    `json:"model_count"`
-	VisiblePublic bool   `json:"visible_public"`
+	ModelCount     int     `json:"model_count"`
+	VisiblePublic  bool    `json:"visible_public"`
 }
 
 // UpstreamSyncUpstreamInfo 上游站点概况。
 type UpstreamSyncUpstreamInfo struct {
-	BaseURL    string            `json:"base_url"`
-	User       UpstreamSyncUser  `json:"user"`
-	KeyCount   int               `json:"key_count"`
-	GroupCount int               `json:"group_count"`
-	ModelCount int               `json:"model_count"`
+	BaseURL    string           `json:"base_url"`
+	User       UpstreamSyncUser `json:"user"`
+	KeyCount   int              `json:"key_count"`
+	GroupCount int              `json:"group_count"`
+	ModelCount int              `json:"model_count"`
 }
 
 // UpstreamSyncPlan 一次预览的完整差异结果。
@@ -312,11 +312,11 @@ type UpstreamSyncApplyOutcome struct {
 
 // UpstreamSyncApplyResult 应用结果。
 type UpstreamSyncApplyResult struct {
-	DryRun   bool                        `json:"dry_run"`
-	Groups   []UpstreamSyncApplyOutcome  `json:"groups"`
-	Accounts []UpstreamSyncApplyOutcome  `json:"accounts"`
-	Warnings []string                    `json:"warnings,omitempty"`
-	Errors   []string                    `json:"errors,omitempty"`
+	DryRun   bool                       `json:"dry_run"`
+	Groups   []UpstreamSyncApplyOutcome `json:"groups"`
+	Accounts []UpstreamSyncApplyOutcome `json:"accounts"`
+	Warnings []string                   `json:"warnings,omitempty"`
+	Errors   []string                   `json:"errors,omitempty"`
 }
 
 // UpstreamSyncPriceTextRequest 生成「我方价格文案」的请求。

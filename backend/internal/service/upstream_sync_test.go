@@ -1,9 +1,12 @@
 package service
 
 import (
+	"context"
 	"math"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func f64(v float64) *float64 { return &v }
@@ -13,10 +16,10 @@ func TestUpstreamSyncPriceTextToken(t *testing.T) {
 		{
 			Name: "gpt-5.2",
 			Pricing: &ChannelModelPricing{
-				BillingMode:     BillingModeToken,
-				InputPrice:      f64(2e-7),
-				OutputPrice:     f64(1.2e-6),
-				CacheReadPrice:  f64(2e-8),
+				BillingMode:    BillingModeToken,
+				InputPrice:     f64(2e-7),
+				OutputPrice:    f64(1.2e-6),
+				CacheReadPrice: f64(2e-8),
 			},
 		},
 	}
@@ -200,3 +203,64 @@ func TestNameSimilarity(t *testing.T) {
 }
 
 func upstreamSyncIntPtr(v int) *int { return &v }
+
+// upstreamSyncStubSettings 是只实现 SettingRepository 的最小桩，用于验证配置读取的容错。
+type upstreamSyncStubSettings struct {
+	getErr error
+	value  string
+}
+
+func (s *upstreamSyncStubSettings) Get(_ context.Context, key string) (*Setting, error) {
+	if s.getErr != nil {
+		return nil, s.getErr
+	}
+	return &Setting{Key: key, Value: s.value}, nil
+}
+
+func (s *upstreamSyncStubSettings) GetValue(_ context.Context, _ string) (string, error) {
+	return s.value, nil
+}
+
+func (s *upstreamSyncStubSettings) Set(_ context.Context, _ string, value string) error {
+	s.value = value
+	return nil
+}
+
+func (s *upstreamSyncStubSettings) GetMultiple(_ context.Context, _ []string) (map[string]string, error) {
+	return map[string]string{}, nil
+}
+
+func (s *upstreamSyncStubSettings) SetMultiple(_ context.Context, _ map[string]string) error {
+	return nil
+}
+
+func (s *upstreamSyncStubSettings) GetAll(_ context.Context) (map[string]string, error) {
+	return map[string]string{}, nil
+}
+
+func (s *upstreamSyncStubSettings) Delete(_ context.Context, _ string) error { return nil }
+
+// 首次打开页面时还没有这条设置：仓储返回应用层 ErrSettingNotFound，必须当成空配置而不是报错。
+func TestUpstreamSyncLoadConfigTreatsMissingSettingAsEmpty(t *testing.T) {
+	svc := &UpstreamSyncService{settings: &upstreamSyncStubSettings{getErr: ErrSettingNotFound}}
+
+	cfg, err := svc.loadConfig(context.Background())
+	require.NoError(t, err)
+	require.NotNil(t, cfg)
+	require.Equal(t, UpstreamSyncDefaultMarkup, cfg.Markup)
+	require.Empty(t, cfg.BaseURL)
+	require.Empty(t, cfg.Email)
+	require.Empty(t, cfg.PasswordCipher)
+
+	view := configView(cfg)
+	require.False(t, view.HasPassword)
+}
+
+// 其他错误仍然要如实抛出，不能被当成空配置吞掉。
+func TestUpstreamSyncLoadConfigPropagatesRealErrors(t *testing.T) {
+	svc := &UpstreamSyncService{settings: &upstreamSyncStubSettings{getErr: context.DeadlineExceeded}}
+
+	cfg, err := svc.loadConfig(context.Background())
+	require.Error(t, err)
+	require.Nil(t, cfg)
+}

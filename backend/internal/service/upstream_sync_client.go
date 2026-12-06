@@ -43,9 +43,9 @@ type upstreamSyncEnvelope struct {
 }
 
 type upstreamSyncLoginData struct {
-	AccessToken string            `json:"access_token"`
-	User        UpstreamSyncUser  `json:"user"`
-	Extra       map[string]any    `json:"-"`
+	AccessToken string           `json:"access_token"`
+	User        UpstreamSyncUser `json:"user"`
+	Extra       map[string]any   `json:"-"`
 }
 
 type upstreamSyncKeysData struct {
@@ -57,8 +57,8 @@ type upstreamSyncKeysData struct {
 }
 
 type upstreamSyncPlazaData struct {
-	Description string                     `json:"description"`
-	Groups      []UpstreamSyncPlazaGroup   `json:"groups"`
+	Description string                   `json:"description"`
+	Groups      []UpstreamSyncPlazaGroup `json:"groups"`
 }
 
 // request 发起一次上游请求并把 data 解码到 out。
