@@ -196,6 +196,18 @@ func upstreamSyncAccountBaseURL(baseURL, platform string) string {
 	return upstreamSyncAPIBaseURL(baseURL)
 }
 
+// upstreamSyncAccountUserAgent 返回转发到上游时使用的 User-Agent。
+//
+// 上游站点前置 Cloudflare：实测不带 User-Agent 的请求一律返回
+// 「error code: 1010」（按浏览器签名拦截），带上任意常规 UA 即可通过。
+// sub2api 只对 OAuth 账号注入 Claude Code 指纹头，api_key 账号需要显式覆写。
+func upstreamSyncAccountUserAgent(platform string) string {
+	if strings.EqualFold(strings.TrimSpace(platform), PlatformAnthropic) {
+		return "claude-cli/1.0.60 (external, cli)"
+	}
+	return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+}
+
 // upstreamSyncHost 从配置的上游地址里取出主机名，用于文案泄露检测。
 func upstreamSyncHost(baseURL string) string {
 	trimmed := strings.TrimSpace(baseURL)

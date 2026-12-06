@@ -216,6 +216,24 @@ func TestUpstreamSyncAccountBaseURLPerPlatform(t *testing.T) {
 	}
 }
 
+// 上游 Cloudflare 会拦截无 User-Agent 的请求（error code 1010），
+// 同步创建的 api_key 账号必须带 UA 覆写，且两个平台都要有非空值。
+func TestUpstreamSyncAccountUserAgent(t *testing.T) {
+	anthropic := upstreamSyncAccountUserAgent(PlatformAnthropic)
+	openai := upstreamSyncAccountUserAgent(PlatformOpenAI)
+
+	if anthropic == "" || openai == "" {
+		t.Fatal("User-Agent 不能为空，否则会被上游 Cloudflare 1010 拦截")
+	}
+	// 大小写不敏感的平台名也要走对分支，且结果稳定可复现。
+	if got := upstreamSyncAccountUserAgent("Anthropic"); got != anthropic {
+		t.Fatalf("平台名大小写应不影响结果，实际 %q", got)
+	}
+	if got := upstreamSyncAccountUserAgent("openai"); got != openai {
+		t.Fatalf("openai 平台 UA 应稳定，实际 %q", got)
+	}
+}
+
 // 新建分组在本次请求里才落库，local 快照里查不到；此时必须用上游分组平台兜底，
 // 否则 anthropic 分组的账号会被写成 openai，转发时拼出错误路径。
 func TestUpstreamSyncAccountPlatformFallsBackToUpstreamGroup(t *testing.T) {

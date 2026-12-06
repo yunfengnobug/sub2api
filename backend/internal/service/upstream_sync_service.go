@@ -1841,10 +1841,17 @@ func (s *UpstreamSyncService) applyAccountDecision(
 			name = "key-" + strconv.FormatInt(key.ID, 10)
 		}
 		account, err := s.admin.CreateAccount(ctx, &CreateAccountInput{
-			Name:                  name,
-			Platform:              platform,
-			Type:                  AccountTypeAPIKey,
-			Credentials:           map[string]any{"api_key": key.Key, "base_url": upstreamSyncAccountBaseURL(cfg.BaseURL, platform)},
+			Name:     name,
+			Platform: platform,
+			Type:     AccountTypeAPIKey,
+			Credentials: map[string]any{
+				"api_key":  key.Key,
+				"base_url": upstreamSyncAccountBaseURL(cfg.BaseURL, platform),
+				// 上游站点前置 Cloudflare，无 User-Agent 的请求会被 error code 1010 拦截；
+				// api_key 账号不走 Claude Code 指纹分支，不会自动补 UA，必须显式覆写。
+				"header_override_enabled": true,
+				"header_overrides":        map[string]any{"user-agent": upstreamSyncAccountUserAgent(platform)},
+			},
 			Extra:                 map[string]any{UpstreamSyncAccountKeyIDExtraKey: key.ID},
 			GroupIDs:              []int64{groupID},
 			Concurrency:           10,
