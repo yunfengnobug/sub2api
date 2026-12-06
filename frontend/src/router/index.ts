@@ -525,6 +525,18 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/upstream-sync',
+    name: 'AdminUpstreamSync',
+    component: () => import('@/views/admin/UpstreamSyncView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Upstream Sync',
+      titleKey: 'admin.upstreamSync.title',
+      descriptionKey: 'admin.upstreamSync.description'
+    }
+  },
+  {
     path: '/admin/subscriptions',
     name: 'AdminSubscriptions',
     component: () => import('@/views/admin/SubscriptionsView.vue'),

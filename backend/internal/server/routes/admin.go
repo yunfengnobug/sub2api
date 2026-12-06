@@ -132,6 +132,22 @@ func RegisterAdminRoutes(
 
 		// 操作审计日志
 		registerAuditLogRoutes(admin, h, stepUpAuth)
+
+		// 上游同步（分组 / 账号 / 模型 / 定价 / 模型广场）
+		registerUpstreamSyncRoutes(admin, h)
+	}
+}
+
+func registerUpstreamSyncRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
+	upstreamSync := admin.Group("/upstream-sync")
+	{
+		upstreamSync.GET("/config", h.Admin.UpstreamSync.GetConfig)
+		upstreamSync.PUT("/config", h.Admin.UpstreamSync.UpdateConfig)
+		upstreamSync.POST("/test", h.Admin.UpstreamSync.TestConnection)
+		upstreamSync.GET("/state", h.Admin.UpstreamSync.GetState)
+		upstreamSync.POST("/preview", h.Admin.UpstreamSync.Preview)
+		upstreamSync.POST("/apply", h.Admin.UpstreamSync.Apply)
+		upstreamSync.POST("/price-text", h.Admin.UpstreamSync.GeneratePriceText)
 	}
 }
 
