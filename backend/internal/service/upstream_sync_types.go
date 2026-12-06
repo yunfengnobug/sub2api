@@ -9,12 +9,18 @@ import "time"
 // 同步只做「拉取 + 生成差异 + 人工确认 + 写入」，绝不自动把上游文案落库，
 // 也绝不在任何用户可见字段里写入上游域名、成本或倍率计算过程。
 const (
-	// UpstreamSyncConfigSettingKey 上游同步配置在 settings 表中的键。
+	// UpstreamSyncConfigSettingKey 迁移前的单份上游同步配置在 settings 表中的键（只读兼容）。
 	UpstreamSyncConfigSettingKey = "upstream_sync_config"
+	// UpstreamSyncConfigsSettingKey 上游同步配置列表在 settings 表中的键。
+	UpstreamSyncConfigsSettingKey = "upstream_sync_configs"
 	// UpstreamSyncStateSettingKey 上游同步映射与快照在 settings 表中的键。
 	UpstreamSyncStateSettingKey = "upstream_sync_state"
 	// UpstreamSyncAccountKeyIDExtraKey 账号 extra 中记录的上游 key ID（仅管理员可见）。
 	UpstreamSyncAccountKeyIDExtraKey = "upstream_sync_key_id"
+	// UpstreamSyncAccountUpstreamIDExtraKey 账号 extra 中记录的来源上游 ID（仅管理员可见）。
+	UpstreamSyncAccountUpstreamIDExtraKey = "upstream_sync_upstream_id"
+	// UpstreamSyncAccountDeletedAtExtraKey 账号 extra 中记录的上游删除时间（仅管理员可见）。
+	UpstreamSyncAccountDeletedAtExtraKey = "upstream_sync_deleted_at"
 	// UpstreamSyncDefaultMarkup 默认加价倍率：本地售价 = 上游成本 × markup。
 	UpstreamSyncDefaultMarkup = 1.5
 	// UpstreamSyncMaxMarkup 加价倍率上限，防止误填导致天价或亏损。
@@ -23,8 +29,11 @@ const (
 	UpstreamSyncMinMarkup = 1.0001
 )
 
-// UpstreamSyncConfig 上游同步配置（持久化在 settings 表，密码为 AES-GCM 密文）。
+// UpstreamSyncConfig 单个上游的同步配置（持久化在 settings 表，密码为 AES-GCM 密文）。
 type UpstreamSyncConfig struct {
+	ID             string    `json:"id,omitempty"`
+	Name           string    `json:"name,omitempty"`
+	Prefix         string    `json:"prefix,omitempty"`
 	BaseURL        string    `json:"base_url"`
 	Email          string    `json:"email"`
 	PasswordCipher string    `json:"password_cipher,omitempty"`
@@ -34,6 +43,9 @@ type UpstreamSyncConfig struct {
 
 // UpstreamSyncConfigView 返回给前端的配置（绝不下发密码）。
 type UpstreamSyncConfigView struct {
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	Prefix      string    `json:"prefix"`
 	BaseURL     string    `json:"base_url"`
 	Email       string    `json:"email"`
 	HasPassword bool      `json:"has_password"`
@@ -43,6 +55,9 @@ type UpstreamSyncConfigView struct {
 
 // UpstreamSyncConfigInput 保存配置的入参；Password 为空表示保留原密码。
 type UpstreamSyncConfigInput struct {
+	ID       string   `json:"id"`
+	Name     string   `json:"name"`
+	Prefix   string   `json:"prefix"`
 	BaseURL  string   `json:"base_url"`
 	Email    string   `json:"email"`
 	Password string   `json:"password"`
@@ -58,18 +73,25 @@ type UpstreamSyncState struct {
 
 // UpstreamSyncGroupLink 我方分组 ↔ 上游分组的映射。
 type UpstreamSyncGroupLink struct {
-	UpstreamGroupID  int64     `json:"upstream_group_id"`
-	LocalGroupID     int64     `json:"local_group_id"`
-	LocalChannelID   int64     `json:"local_channel_id"`
-	UpstreamName     string    `json:"upstream_name"`
-	LastUpstreamRate float64   `json:"last_upstream_rate"`
-	LastMarkup       float64   `json:"last_markup"`
-	ModelCount       int       `json:"model_count"`
-	UpdatedAt        time.Time `json:"updated_at"`
+	UpstreamID       string  `json:"upstream_id,omitempty"`
+	UpstreamGroupID  int64   `json:"upstream_group_id"`
+	LocalGroupID     int64   `json:"local_group_id"`
+	LocalChannelID   int64   `json:"local_channel_id"`
+	UpstreamName     string  `json:"upstream_name"`
+	LastUpstreamRate float64 `json:"last_upstream_rate"`
+	LastMarkup       float64 `json:"last_markup"`
+	ModelCount       int     `json:"model_count"`
+	// MissingCount 连续多少次预览都没在上游看到这个分组。
+	//
+	// 上游接口抽风时单次拉不到不代表分组真被删了，因此必须连续两次才判定为消失。
+	MissingCount int       `json:"missing_count,omitempty"`
+	MissingSince time.Time `json:"missing_since,omitempty"`
+	UpdatedAt    time.Time `json:"updated_at"`
 }
 
 // UpstreamSyncAccountLink 我方账号 ↔ 上游 key 的映射。
 type UpstreamSyncAccountLink struct {
+	UpstreamID      string    `json:"upstream_id,omitempty"`
 	UpstreamKeyID   int64     `json:"upstream_key_id"`
 	LocalAccountID  int64     `json:"local_account_id"`
 	UpstreamGroupID int64     `json:"upstream_group_id"`
@@ -175,23 +197,37 @@ type UpstreamSyncCandidate struct {
 	RateMultiplier float64 `json:"rate_multiplier"`
 }
 
+// UpstreamSyncGroupImpact 删除本地分组前必须展示的影响面。
+//
+// 删分组不是纯清理：api_keys.group_id 是 ON DELETE SET NULL（用户 key 会变孤儿），
+// user_subscriptions.group_id 是 ON DELETE CASCADE（付费订阅会被删）。
+type UpstreamSyncGroupImpact struct {
+	APIKeyCount       int     `json:"api_key_count"`
+	SubscriptionCount int     `json:"subscription_count"`
+	RequestsLast30d   int64   `json:"requests_last_30d"`
+	CostLast30d       float64 `json:"cost_last_30d"`
+	// RequiresMigration 为 true 时，硬删必须先指定迁移目标分组。
+	RequiresMigration bool `json:"requires_migration"`
+}
+
 // UpstreamSyncGroupItem 分组维度的差异条目。
 type UpstreamSyncGroupItem struct {
-	UpstreamGroupID int64                   `json:"upstream_group_id"`
-	Action          string                  `json:"action"` // create / update / unchanged / unmapped / disable / unsupported
-	Upstream        UpstreamSyncGroup       `json:"upstream"`
-	Markup          float64                 `json:"markup"`
-	TargetRate      float64                 `json:"target_rate"`
-	CurrentRate     *float64                `json:"current_rate"`
-	LocalGroupID    *int64                  `json:"local_group_id"`
-	LocalChannelID  *int64                  `json:"local_channel_id"`
-	IsExclusive     bool                    `json:"is_exclusive"`
-	ModelCount      int                     `json:"model_count"`
-	KeyCount        int                     `json:"key_count"`
-	Changes         []UpstreamSyncChange    `json:"changes"`
-	Candidates      []UpstreamSyncCandidate `json:"candidates,omitempty"`
-	Text            UpstreamSyncText        `json:"text"`
-	Warnings        []string                `json:"warnings,omitempty"`
+	UpstreamGroupID int64                    `json:"upstream_group_id"`
+	Action          string                   `json:"action"` // create / update / unchanged / unmapped / disable / delete / unsupported
+	Upstream        UpstreamSyncGroup        `json:"upstream"`
+	Markup          float64                  `json:"markup"`
+	TargetRate      float64                  `json:"target_rate"`
+	CurrentRate     *float64                 `json:"current_rate"`
+	LocalGroupID    *int64                   `json:"local_group_id"`
+	LocalChannelID  *int64                   `json:"local_channel_id"`
+	IsExclusive     bool                     `json:"is_exclusive"`
+	ModelCount      int                      `json:"model_count"`
+	KeyCount        int                      `json:"key_count"`
+	Changes         []UpstreamSyncChange     `json:"changes"`
+	Candidates      []UpstreamSyncCandidate  `json:"candidates,omitempty"`
+	Text            UpstreamSyncText         `json:"text"`
+	Impact          *UpstreamSyncGroupImpact `json:"impact,omitempty"`
+	Warnings        []string                 `json:"warnings,omitempty"`
 }
 
 // UpstreamSyncAccountItem 账号（上游 key）维度的差异条目。
@@ -244,6 +280,9 @@ type UpstreamSyncPlazaGroupPreview struct {
 
 // UpstreamSyncUpstreamInfo 上游站点概况。
 type UpstreamSyncUpstreamInfo struct {
+	ID         string           `json:"id"`
+	Name       string           `json:"name"`
+	Prefix     string           `json:"prefix"`
 	BaseURL    string           `json:"base_url"`
 	User       UpstreamSyncUser `json:"user"`
 	KeyCount   int              `json:"key_count"`
@@ -254,6 +293,8 @@ type UpstreamSyncUpstreamInfo struct {
 // UpstreamSyncPlan 一次预览的完整差异结果。
 type UpstreamSyncPlan struct {
 	GeneratedAt time.Time                       `json:"generated_at"`
+	UpstreamID  string                          `json:"upstream_id"`
+	Prefix      string                          `json:"prefix"`
 	Upstream    UpstreamSyncUpstreamInfo        `json:"upstream"`
 	Markup      float64                         `json:"markup"`
 	Groups      []UpstreamSyncGroupItem         `json:"groups"`
@@ -278,7 +319,7 @@ type UpstreamSyncTestResult struct {
 // UpstreamSyncGroupDecision 管理员对单个上游分组的处理决定。
 type UpstreamSyncGroupDecision struct {
 	UpstreamGroupID int64  `json:"upstream_group_id"`
-	Action          string `json:"action"` // create / update / skip / disable / unlink
+	Action          string `json:"action"` // create / update / skip / disable / unlink / delete
 	LocalGroupID    *int64 `json:"local_group_id"`
 	Name            string `json:"name"`
 	Description     string `json:"description"`
@@ -286,12 +327,14 @@ type UpstreamSyncGroupDecision struct {
 	SyncModels      bool   `json:"sync_models"`
 	SyncPricing     bool   `json:"sync_pricing"`
 	ConfirmText     bool   `json:"confirm_text"`
+	// MigrateToGroupID 硬删分组前必须把绑定它的 key 与订阅迁到哪个分组。
+	MigrateToGroupID *int64 `json:"migrate_to_group_id"`
 }
 
 // UpstreamSyncAccountDecision 管理员对单个上游 key 的处理决定。
 type UpstreamSyncAccountDecision struct {
 	UpstreamKeyID  int64  `json:"upstream_key_id"`
-	Action         string `json:"action"` // create / update / skip / disable
+	Action         string `json:"action"` // create / update / skip / disable / delete
 	LocalAccountID *int64 `json:"local_account_id"`
 }
 
@@ -299,9 +342,26 @@ type UpstreamSyncAccountDecision struct {
 //
 // 服务端会重新拉取上游数据并按决定执行，避免前端提交过期或被篡改的载荷。
 type UpstreamSyncApplyRequest struct {
-	Groups   []UpstreamSyncGroupDecision   `json:"groups"`
-	Accounts []UpstreamSyncAccountDecision `json:"accounts"`
-	DryRun   bool                          `json:"dry_run"`
+	UpstreamID string                        `json:"upstream_id"`
+	Groups     []UpstreamSyncGroupDecision   `json:"groups"`
+	Accounts   []UpstreamSyncAccountDecision `json:"accounts"`
+	DryRun     bool                          `json:"dry_run"`
+	// SmokeTest 是否对本次新建的账号做一次性冒烟验证（默认开）。
+	//
+	// 指针用于区分「未传」与「显式关闭」：未传时按开启处理。
+	SmokeTest *bool `json:"smoke_test"`
+}
+
+// UpstreamSyncVerification 单个账号的冒烟验证结果。
+type UpstreamSyncVerification struct {
+	LocalAccountID int64   `json:"local_account_id"`
+	AccountName    string  `json:"account_name"`
+	Platform       string  `json:"platform"`
+	Model          string  `json:"model"`
+	OK             bool    `json:"ok"`
+	HTTPStatus     int     `json:"http_status"`
+	Message        string  `json:"message,omitempty"`
+	CostUSD        float64 `json:"cost_usd"`
 }
 
 // UpstreamSyncApplyOutcome 单条决定的执行结果。
@@ -315,15 +375,18 @@ type UpstreamSyncApplyOutcome struct {
 
 // UpstreamSyncApplyResult 应用结果。
 type UpstreamSyncApplyResult struct {
-	DryRun   bool                       `json:"dry_run"`
-	Groups   []UpstreamSyncApplyOutcome `json:"groups"`
-	Accounts []UpstreamSyncApplyOutcome `json:"accounts"`
-	Warnings []string                   `json:"warnings,omitempty"`
-	Errors   []string                   `json:"errors,omitempty"`
+	DryRun        bool                       `json:"dry_run"`
+	Groups        []UpstreamSyncApplyOutcome `json:"groups"`
+	Accounts      []UpstreamSyncApplyOutcome `json:"accounts"`
+	Verifications []UpstreamSyncVerification `json:"verifications,omitempty"`
+	SmokeTestCost float64                    `json:"smoke_test_cost_usd"`
+	Warnings      []string                   `json:"warnings,omitempty"`
+	Errors        []string                   `json:"errors,omitempty"`
 }
 
 // UpstreamSyncPriceTextRequest 生成「我方价格文案」的请求。
 type UpstreamSyncPriceTextRequest struct {
+	UpstreamID      string   `json:"upstream_id"`
 	UpstreamGroupID int64    `json:"upstream_group_id"`
 	Markup          *float64 `json:"markup"`
 }

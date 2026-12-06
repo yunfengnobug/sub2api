@@ -507,9 +507,13 @@ func (s *upstreamSyncStubSettings) Delete(_ context.Context, _ string) error { r
 func TestUpstreamSyncLoadConfigTreatsMissingSettingAsEmpty(t *testing.T) {
 	svc := &UpstreamSyncService{settings: &upstreamSyncStubSettings{getErr: ErrSettingNotFound}}
 
-	cfg, err := svc.loadConfig(context.Background())
+	list, err := svc.loadUpstreams(context.Background())
 	require.NoError(t, err)
-	require.NotNil(t, cfg)
+	require.Len(t, list, 1)
+
+	cfg := list[0]
+	require.Equal(t, UpstreamSyncLegacyUpstreamID, cfg.ID)
+	require.Equal(t, UpstreamSyncLegacyPrefix, cfg.Prefix)
 	require.Equal(t, UpstreamSyncDefaultMarkup, cfg.Markup)
 	require.Empty(t, cfg.BaseURL)
 	require.Empty(t, cfg.Email)
@@ -517,13 +521,109 @@ func TestUpstreamSyncLoadConfigTreatsMissingSettingAsEmpty(t *testing.T) {
 
 	view := configView(cfg)
 	require.False(t, view.HasPassword)
+	require.Equal(t, UpstreamSyncLegacyUpstreamID, view.ID)
 }
 
 // 其他错误仍然要如实抛出，不能被当成空配置吞掉。
 func TestUpstreamSyncLoadConfigPropagatesRealErrors(t *testing.T) {
 	svc := &UpstreamSyncService{settings: &upstreamSyncStubSettings{getErr: context.DeadlineExceeded}}
 
-	cfg, err := svc.loadConfig(context.Background())
+	list, err := svc.loadUpstreams(context.Background())
 	require.Error(t, err)
-	require.Nil(t, cfg)
+	require.Nil(t, list)
 }
+
+// 迁移前的裸数字键必须补上命名空间前缀，且幂等。
+func TestNormalizeUpstreamSyncState(t *testing.T) {
+	state := &UpstreamSyncState{
+		Groups: map[string]*UpstreamSyncGroupLink{
+			"46":     {UpstreamGroupID: 46, LocalGroupID: 4},
+			"up2:74": {UpstreamID: "up2", UpstreamGroupID: 74, LocalGroupID: 9},
+		},
+		Accounts: map[string]*UpstreamSyncAccountLink{
+			"1610": {UpstreamKeyID: 1610, LocalAccountID: 7},
+		},
+	}
+
+	normalizeUpstreamSyncState(state)
+	normalizeUpstreamSyncState(state) // 幂等
+
+	legacyKey := upstreamSyncLinkKey(UpstreamSyncLegacyUpstreamID, 46)
+	require.Contains(t, state.Groups, legacyKey)
+	require.Equal(t, UpstreamSyncLegacyUpstreamID, state.Groups[legacyKey].UpstreamID)
+	require.Contains(t, state.Groups, "up2:74")
+	require.NotContains(t, state.Groups, "46")
+
+	accountKey := upstreamSyncLinkKey(UpstreamSyncLegacyUpstreamID, 1610)
+	require.Contains(t, state.Accounts, accountKey)
+	require.Equal(t, UpstreamSyncLegacyUpstreamID, state.Accounts[accountKey].UpstreamID)
+}
+
+// 映射键必须能解析出上游 ID 与实体 ID，解析失败时不能误判。
+func TestUpstreamSyncLinkKey(t *testing.T) {
+	key := upstreamSyncLinkKey("up2", 74)
+	require.Equal(t, "up2:74", key)
+
+	upstreamID, id, ok := parseUpstreamSyncLinkKey(key)
+	require.True(t, ok)
+	require.Equal(t, "up2", upstreamID)
+	require.Equal(t, int64(74), id)
+
+	for _, bad := range []string{"", "74", "up2:", ":74", "up2:abc"} {
+		if _, _, ok := parseUpstreamSyncLinkKey(bad); ok {
+			t.Fatalf("键 %q 不应解析成功", bad)
+		}
+	}
+}
+
+// 前缀规则：格式受限、生成名固定、且必须真的出现在名字开头。
+func TestUpstreamSyncPrefixRules(t *testing.T) {
+	for _, ok := range []string{"UP1", "ab", "a_b-c", "A12345678901"} {
+		if err := validateUpstreamSyncPrefix(ok); err != nil {
+			t.Fatalf("前缀 %q 应合法: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"", "  ", "a", "中文前缀", "way-too-long-prefix", "has space", "a.b"} {
+		if err := validateUpstreamSyncPrefix(bad); err == nil {
+			t.Fatalf("前缀 %q 应被拒绝", bad)
+		}
+	}
+
+	require.Equal(t, "[UP1] GPT 稳定", upstreamSyncPrefixedName("UP1", "GPT 稳定"))
+	require.Equal(t, "[UP1]", upstreamSyncPrefixedName("UP1", "  "))
+	require.Equal(t, "GPT 稳定", upstreamSyncPrefixedName("", "GPT 稳定"))
+
+	require.True(t, upstreamSyncNameHasPrefix("[UP1] GPT 稳定", "UP1"))
+	require.False(t, upstreamSyncNameHasPrefix("GPT 稳定", "UP1"))
+	require.False(t, upstreamSyncNameHasPrefix("[UP2] GPT 稳定", "UP1"))
+	// 没有前缀要求时一律通过。
+	require.True(t, upstreamSyncNameHasPrefix("GPT 稳定", ""))
+}
+
+// 冒烟验证默认开启，只有显式传 false 才关闭。
+func TestSmokeTestEnabled(t *testing.T) {
+	require.True(t, smokeTestEnabled(nil))
+	require.True(t, smokeTestEnabled(upstreamSyncBoolPtr(true)))
+	require.False(t, smokeTestEnabled(upstreamSyncBoolPtr(false)))
+}
+
+// 探测成本按上游注入的约 8000 输入 token 估算，并乘上游分组倍率。
+func TestEstimateProbeCost(t *testing.T) {
+	token := &ChannelModelPricing{BillingMode: BillingModeToken, InputPrice: f64(1e-6), OutputPrice: f64(2e-6)}
+	// (1e-6 × 8000 + 2e-6 × 1) × 0.5
+	got := estimateProbeCost(token, 0.5)
+	want := (1e-6*8000 + 2e-6*1) * 0.5
+	if math.Abs(got-want) > 1e-12 {
+		t.Fatalf("token 成本估算错误: got=%v want=%v", got, want)
+	}
+
+	perRequest := &ChannelModelPricing{BillingMode: BillingModePerRequest, PerRequestPrice: f64(0.05)}
+	if got := estimateProbeCost(perRequest, 2); math.Abs(got-0.1) > 1e-12 {
+		t.Fatalf("按次成本估算错误: %v", got)
+	}
+	if got := estimateProbeCost(nil, 1); got != 0 {
+		t.Fatalf("无定价时应为 0: %v", got)
+	}
+}
+
+func upstreamSyncBoolPtr(v bool) *bool { return &v }

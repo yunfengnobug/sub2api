@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -13,7 +14,6 @@ import (
 	"sync"
 	"time"
 
-	dbent "github.com/Wei-Shaw/sub2api/ent"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
@@ -34,11 +34,14 @@ type UpstreamSyncService struct {
 	admin       AdminService
 	channelSvc  *ChannelService
 	channelRepo ChannelRepository
+	// db 用于分组删除影响面统计与 key / 订阅迁移（这两件事没有现成仓储方法）。
+	db *sql.DB
 	// applyMu 串行化 Apply 写入。
 	//
 	// 页面上的「同步分组 / 同步账号 / 同步模型 / 同步定价」是各自独立的请求，
 	// 并发时每个请求都会先读到同一份旧状态再整份覆盖保存，后保存的那次会把
 	// 另一方刚写入的映射清掉（曾导致生产环境分组映射全部丢失）。
+	// 多上游同样靠这把锁串行，避免两个上游同时创建同名分组。
 	applyMu sync.Mutex
 }
 
@@ -49,6 +52,7 @@ func NewUpstreamSyncService(
 	admin AdminService,
 	channelSvc *ChannelService,
 	channelRepo ChannelRepository,
+	db *sql.DB,
 ) *UpstreamSyncService {
 	return &UpstreamSyncService{
 		settings:    settings,
@@ -56,156 +60,11 @@ func NewUpstreamSyncService(
 		admin:       admin,
 		channelSvc:  channelSvc,
 		channelRepo: channelRepo,
+		db:          db,
 	}
 }
 
-// --- 配置 ---
-
-// GetConfig 返回上游同步配置（不含密码）。
-func (s *UpstreamSyncService) GetConfig(ctx context.Context) (*UpstreamSyncConfigView, error) {
-	cfg, err := s.loadConfig(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return configView(cfg), nil
-}
-
-// SaveConfig 保存上游同步配置；密码为空表示保留原密码。
-func (s *UpstreamSyncService) SaveConfig(ctx context.Context, input *UpstreamSyncConfigInput) (*UpstreamSyncConfigView, error) {
-	if input == nil {
-		return nil, infraerrors.BadRequest("UPSTREAM_SYNC_INVALID_CONFIG", "配置不能为空")
-	}
-	baseURL := strings.TrimRight(strings.TrimSpace(input.BaseURL), "/")
-	if baseURL == "" {
-		return nil, infraerrors.BadRequest("UPSTREAM_SYNC_INVALID_BASE_URL", "请填写上游站点地址")
-	}
-	if !strings.HasPrefix(baseURL, "http://") && !strings.HasPrefix(baseURL, "https://") {
-		return nil, infraerrors.BadRequest("UPSTREAM_SYNC_INVALID_BASE_URL", "上游站点地址必须以 http:// 或 https:// 开头")
-	}
-	email := strings.TrimSpace(input.Email)
-	if email == "" {
-		return nil, infraerrors.BadRequest("UPSTREAM_SYNC_INVALID_EMAIL", "请填写上游登录邮箱")
-	}
-
-	cfg, err := s.loadConfig(ctx)
-	if err != nil {
-		return nil, err
-	}
-	cfg.BaseURL = baseURL
-	cfg.Email = email
-
-	if input.Markup != nil {
-		markup := *input.Markup
-		if math.IsNaN(markup) || math.IsInf(markup, 0) || markup < UpstreamSyncMinMarkup || markup > UpstreamSyncMaxMarkup {
-			return nil, infraerrors.BadRequest("UPSTREAM_SYNC_INVALID_MARKUP",
-				fmt.Sprintf("加价倍率必须在 %.4f ~ %.0f 之间（必须大于 1，否则会亏本）", UpstreamSyncMinMarkup, UpstreamSyncMaxMarkup))
-		}
-		cfg.Markup = markup
-	}
-	if cfg.Markup <= 0 {
-		cfg.Markup = UpstreamSyncDefaultMarkup
-	}
-
-	if password := strings.TrimSpace(input.Password); password != "" {
-		if s.encryptor == nil {
-			return nil, infraerrors.BadRequest("UPSTREAM_SYNC_ENCRYPTOR_UNAVAILABLE", "加密组件不可用，无法保存密码")
-		}
-		cipher, err := s.encryptor.Encrypt(password)
-		if err != nil {
-			return nil, fmt.Errorf("encrypt upstream password: %w", err)
-		}
-		cfg.PasswordCipher = cipher
-	}
-	if strings.TrimSpace(cfg.PasswordCipher) == "" {
-		return nil, infraerrors.BadRequest("UPSTREAM_SYNC_PASSWORD_REQUIRED", "请填写上游登录密码")
-	}
-
-	cfg.UpdatedAt = time.Now()
-	if err := s.saveConfig(ctx, cfg); err != nil {
-		return nil, err
-	}
-	return configView(cfg), nil
-}
-
-// TestConnection 验证上游凭据是否可用，并返回 key / 分组数量。
-func (s *UpstreamSyncService) TestConnection(ctx context.Context) (*UpstreamSyncTestResult, error) {
-	cfg, err := s.loadConfig(ctx)
-	if err != nil {
-		return nil, err
-	}
-	up, err := s.fetchUpstream(ctx, cfg)
-	if err != nil {
-		return &UpstreamSyncTestResult{OK: false, Message: err.Error()}, nil
-	}
-	user := up.User
-	return &UpstreamSyncTestResult{
-		OK:         true,
-		Message:    "连接成功",
-		User:       &user,
-		KeyCount:   len(up.Keys),
-		GroupCount: len(up.Bundles),
-	}, nil
-}
-
-// GetState 返回当前映射关系（供前端展示已绑定的分组 / 账号）。
-func (s *UpstreamSyncService) GetState(ctx context.Context) (*UpstreamSyncState, error) {
-	return s.loadState(ctx), nil
-}
-
-func configView(cfg *UpstreamSyncConfig) *UpstreamSyncConfigView {
-	markup := cfg.Markup
-	if markup <= 0 {
-		markup = UpstreamSyncDefaultMarkup
-	}
-	return &UpstreamSyncConfigView{
-		BaseURL:     cfg.BaseURL,
-		Email:       cfg.Email,
-		HasPassword: strings.TrimSpace(cfg.PasswordCipher) != "",
-		Markup:      markup,
-		UpdatedAt:   cfg.UpdatedAt,
-	}
-}
-
-func (s *UpstreamSyncService) loadConfig(ctx context.Context) (*UpstreamSyncConfig, error) {
-	cfg := &UpstreamSyncConfig{Markup: UpstreamSyncDefaultMarkup}
-	if s.settings == nil {
-		return cfg, nil
-	}
-	setting, err := s.settings.Get(ctx, UpstreamSyncConfigSettingKey)
-	if err != nil {
-		// 首次使用还没有这条设置：仓储返回应用层 ErrSettingNotFound（404），
-		// ent 的 IsNotFound 判断不到，必须一并视为「空配置」，否则页面首次打开会报错。
-		if dbent.IsNotFound(err) || infraerrors.IsNotFound(err) {
-			return cfg, nil
-		}
-		return nil, fmt.Errorf("load upstream sync config: %w", err)
-	}
-	if setting == nil || strings.TrimSpace(setting.Value) == "" {
-		return cfg, nil
-	}
-	var stored UpstreamSyncConfig
-	if err := json.Unmarshal([]byte(setting.Value), &stored); err != nil {
-		return nil, fmt.Errorf("parse upstream sync config: %w", err)
-	}
-	if stored.Markup <= 0 {
-		stored.Markup = UpstreamSyncDefaultMarkup
-	}
-	return &stored, nil
-}
-
-func (s *UpstreamSyncService) saveConfig(ctx context.Context, cfg *UpstreamSyncConfig) error {
-	if s.settings == nil {
-		return infraerrors.BadRequest("UPSTREAM_SYNC_SETTINGS_UNAVAILABLE", "设置存储不可用")
-	}
-	payload, err := json.Marshal(cfg)
-	if err != nil {
-		return fmt.Errorf("encode upstream sync config: %w", err)
-	}
-	if err := s.settings.Set(ctx, UpstreamSyncConfigSettingKey, string(payload)); err != nil {
-		return fmt.Errorf("save upstream sync config: %w", err)
-	}
-	return nil
-}
+// --- 上游 / 本地快照 ---
 
 func (s *UpstreamSyncService) loadState(ctx context.Context) *UpstreamSyncState {
 	state := &UpstreamSyncState{
@@ -230,6 +89,8 @@ func (s *UpstreamSyncService) loadState(ctx context.Context) *UpstreamSyncState 
 		state.Accounts = stored.Accounts
 	}
 	state.LastSyncAt = stored.LastSyncAt
+	// 迁移前写入的裸数字键在这里补上命名空间前缀（幂等）。
+	normalizeUpstreamSyncState(state)
 	return state
 }
 
@@ -263,6 +124,31 @@ func (s *UpstreamSyncService) decryptPassword(cfg *UpstreamSyncConfig) (string, 
 
 // --- 上游 / 本地快照 ---
 
+// TestConnection 验证上游凭据是否可用，并返回 key / 分组数量。
+func (s *UpstreamSyncService) TestConnection(ctx context.Context, upstreamID string) (*UpstreamSyncTestResult, error) {
+	cfg, err := s.resolveUpstream(ctx, upstreamID)
+	if err != nil {
+		return nil, err
+	}
+	up, err := s.fetchUpstream(ctx, cfg)
+	if err != nil {
+		return &UpstreamSyncTestResult{OK: false, Message: err.Error()}, nil
+	}
+	user := up.User
+	return &UpstreamSyncTestResult{
+		OK:         true,
+		Message:    "连接成功",
+		User:       &user,
+		KeyCount:   len(up.Keys),
+		GroupCount: len(up.Bundles),
+	}, nil
+}
+
+// GetState 返回当前映射关系（供前端展示已绑定的分组 / 账号）。
+func (s *UpstreamSyncService) GetState(ctx context.Context) (*UpstreamSyncState, error) {
+	return s.loadState(ctx), nil
+}
+
 type upstreamSyncBundle struct {
 	Group  UpstreamSyncGroup
 	Models []UpstreamSyncPlazaModel
@@ -285,7 +171,10 @@ type upstreamSyncLocal struct {
 	accounts        []Account
 	accountByID     map[int64]*Account
 	accountByAPIKey map[string]*Account
-	accountByKeyID  map[int64]*Account
+	// accountByUpstreamKey 按「上游 ID + 上游 key ID」索引账号。
+	//
+	// 不能只用 key ID：不同上游的 key ID 会撞车，必须带上游命名空间。
+	accountByUpstreamKey map[string]*Account
 }
 
 func (s *UpstreamSyncService) fetchUpstream(ctx context.Context, cfg *UpstreamSyncConfig) (*upstreamSyncUpstream, error) {
@@ -374,11 +263,11 @@ func (s *UpstreamSyncService) fetchUpstream(ctx context.Context, cfg *UpstreamSy
 
 func (s *UpstreamSyncService) loadLocal(ctx context.Context) (*upstreamSyncLocal, error) {
 	local := &upstreamSyncLocal{
-		groupByID:       map[int64]*Group{},
-		channelByGroup:  map[int64]*Channel{},
-		accountByID:     map[int64]*Account{},
-		accountByAPIKey: map[string]*Account{},
-		accountByKeyID:  map[int64]*Account{},
+		groupByID:            map[int64]*Group{},
+		channelByGroup:       map[int64]*Channel{},
+		accountByID:          map[int64]*Account{},
+		accountByAPIKey:      map[string]*Account{},
+		accountByUpstreamKey: map[string]*Account{},
 	}
 
 	groups, err := s.admin.GetAllGroupsIncludingInactive(ctx)
@@ -420,8 +309,15 @@ func (s *UpstreamSyncService) loadLocal(ctx context.Context) (*upstreamSyncLocal
 		}
 		if raw, ok := acc.Extra[UpstreamSyncAccountKeyIDExtraKey]; ok {
 			if id := upstreamSyncToInt64(raw); id > 0 {
-				if _, exists := local.accountByKeyID[id]; !exists {
-					local.accountByKeyID[id] = &acc
+				upstreamID := UpstreamSyncLegacyUpstreamID
+				if rawID, ok := acc.Extra[UpstreamSyncAccountUpstreamIDExtraKey]; ok {
+					if trimmed := strings.TrimSpace(fmt.Sprint(rawID)); trimmed != "" {
+						upstreamID = trimmed
+					}
+				}
+				linkKey := upstreamSyncLinkKey(upstreamID, id)
+				if _, exists := local.accountByUpstreamKey[linkKey]; !exists {
+					local.accountByUpstreamKey[linkKey] = &acc
 				}
 			}
 		}
@@ -448,9 +344,12 @@ func (s *UpstreamSyncService) listAllAccounts(ctx context.Context) ([]Account, e
 
 // --- 预览 ---
 
-// Preview 拉取上游并生成分组 / 账号 / 模型 / 定价 / 广场的差异计划（不写库）。
-func (s *UpstreamSyncService) Preview(ctx context.Context) (*UpstreamSyncPlan, error) {
-	cfg, err := s.loadConfig(ctx)
+// Preview 拉取上游并生成分组 / 账号 / 模型 / 定价 / 广场的差异计划。
+//
+// 除了同步状态里的「上游缺失计数」外不写任何数据；计数用于区分「上游真的删了分组」
+// 与「上游接口抽风」，必须连续两次缺失才会建议停用。
+func (s *UpstreamSyncService) Preview(ctx context.Context, upstreamID string) (*UpstreamSyncPlan, error) {
+	cfg, err := s.resolveUpstream(ctx, upstreamID)
 	if err != nil {
 		return nil, err
 	}
@@ -466,8 +365,13 @@ func (s *UpstreamSyncService) Preview(ctx context.Context) (*UpstreamSyncPlan, e
 
 	plan := &UpstreamSyncPlan{
 		GeneratedAt: time.Now(),
+		UpstreamID:  cfg.ID,
+		Prefix:      cfg.Prefix,
 		Markup:      cfg.Markup,
 		Upstream: UpstreamSyncUpstreamInfo{
+			ID:         cfg.ID,
+			Name:       cfg.Name,
+			Prefix:     cfg.Prefix,
 			BaseURL:    up.BaseURL,
 			User:       up.User,
 			KeyCount:   len(up.Keys),
@@ -483,8 +387,10 @@ func (s *UpstreamSyncService) Preview(ctx context.Context) (*UpstreamSyncPlan, e
 		}
 	}
 
+	present := make(map[int64]bool, len(up.Bundles))
 	groupItemByUpstreamID := map[int64]*UpstreamSyncGroupItem{}
 	for _, bundle := range up.Bundles {
+		present[bundle.Group.ID] = true
 		item := buildGroupItem(bundle, local, state, cfg, claimed)
 		if item.LocalGroupID != nil {
 			claimed[*item.LocalGroupID] = true
@@ -496,41 +402,52 @@ func (s *UpstreamSyncService) Preview(ctx context.Context) (*UpstreamSyncPlan, e
 			// 未适配平台不会写入任何东西，模型与定价差异没有意义。
 			continue
 		}
-		plan.Models = append(plan.Models, buildModelItem(bundle, local, state))
-		plan.Pricing = append(plan.Pricing, buildPricingItem(bundle, local, state))
+		plan.Models = append(plan.Models, buildModelItem(bundle, local, state, cfg))
+		plan.Pricing = append(plan.Pricing, buildPricingItem(bundle, local, state, cfg))
 		plan.Upstream.ModelCount += len(bundle.Models)
 	}
 
-	// 上游已消失、但本地仍绑定的分组：提示可停用。
-	for key, link := range state.Groups {
-		if link == nil {
+	// 记录缺失计数后再生成「上游已消失」条目，保证展示的是下一次判断要用的值。
+	missingCounts := s.recordMissingGroups(ctx, cfg.ID, present)
+
+	// 上游已消失、但本地仍绑定的分组：先观察，连续缺失才建议停用。
+	for _, link := range state.Groups {
+		if link == nil || link.UpstreamID != cfg.ID {
 			continue
 		}
-		upstreamID, err := strconv.ParseInt(key, 10, 64)
-		if err != nil {
-			continue
-		}
-		if _, exists := up.byID[upstreamID]; exists {
+		if present[link.UpstreamGroupID] {
 			continue
 		}
 		localGroup := local.groupByID[link.LocalGroupID]
 		if localGroup == nil {
 			continue
 		}
+
+		missing := missingCounts[link.UpstreamGroupID]
+		action := "missing"
+		warnings := []string{fmt.Sprintf(
+			"本次预览未在上游看到该分组（连续 %d/%d 次）；连续缺失 %d 次后才会建议停用，避免上游接口抽风导致误删",
+			missing, upstreamSyncMissingThreshold, upstreamSyncMissingThreshold)}
+		if missing >= upstreamSyncMissingThreshold {
+			action = "disable"
+			warnings = []string{fmt.Sprintf("上游已连续 %d 次不存在该分组，建议停用本地分组", missing)}
+		}
+
 		plan.Groups = append(plan.Groups, UpstreamSyncGroupItem{
-			UpstreamGroupID: upstreamID,
-			Action:          "disable",
-			Upstream:        UpstreamSyncGroup{ID: upstreamID, Name: link.UpstreamName},
+			UpstreamGroupID: link.UpstreamGroupID,
+			Action:          action,
+			Upstream:        UpstreamSyncGroup{ID: link.UpstreamGroupID, Name: link.UpstreamName},
 			Markup:          cfg.Markup,
 			LocalGroupID:    &localGroup.ID,
 			CurrentRate:     &localGroup.RateMultiplier,
 			IsExclusive:     localGroup.IsExclusive,
+			Impact:          s.groupImpact(ctx, localGroup.ID),
 			Text: UpstreamSyncText{
 				CurrentName:        localGroup.Name,
 				CurrentDescription: localGroup.Description,
 				UpstreamName:       link.UpstreamName,
 			},
-			Warnings: []string{"上游已不存在该分组（我们不再持有它的 key），建议停用本地分组"},
+			Warnings: warnings,
 		})
 	}
 
@@ -564,7 +481,7 @@ func buildGroupItem(
 		item.Warnings = append(item.Warnings, fmt.Sprintf(
 			"本地尚未适配 %s 平台，已跳过该分组（不会创建分组、渠道与账号）",
 			upstreamSyncPlatformLabel(bundle.Group.Platform)))
-		if link := state.Groups[strconv.FormatInt(bundle.Group.ID, 10)]; link != nil {
+		if link := state.Groups[upstreamSyncLinkKey(cfg.ID, bundle.Group.ID)]; link != nil {
 			if g := local.groupByID[link.LocalGroupID]; g != nil {
 				id := g.ID
 				item.LocalGroupID = &id
@@ -593,7 +510,7 @@ func buildGroupItem(
 			len(skipped), strings.Join(skipped, "、")))
 	}
 
-	link := state.Groups[strconv.FormatInt(bundle.Group.ID, 10)]
+	link := state.Groups[upstreamSyncLinkKey(cfg.ID, bundle.Group.ID)]
 	var localGroup *Group
 	if link != nil {
 		localGroup = local.groupByID[link.LocalGroupID]
@@ -607,7 +524,8 @@ func buildGroupItem(
 		}
 	}
 
-	suggestedName := bundle.Group.Name
+	// 新建分组的建议名统一带上游前缀，多上游并存时才分得清来源。
+	suggestedName := upstreamSyncPrefixedName(cfg.Prefix, bundle.Group.Name)
 	suggestedDesc := upstreamSyncPriceText(bundle.Models, item.TargetRate)
 	if localGroup != nil {
 		item.CurrentRate = &localGroup.RateMultiplier
@@ -774,7 +692,7 @@ func rankGroupCandidates(bundle *upstreamSyncBundle, local *upstreamSyncLocal, c
 	return candidates
 }
 
-func buildModelItem(bundle *upstreamSyncBundle, local *upstreamSyncLocal, state *UpstreamSyncState) UpstreamSyncModelItem {
+func buildModelItem(bundle *upstreamSyncBundle, local *upstreamSyncLocal, state *UpstreamSyncState, cfg *UpstreamSyncConfig) UpstreamSyncModelItem {
 	item := UpstreamSyncModelItem{
 		UpstreamGroupID: bundle.Group.ID,
 		UpstreamCount:   len(bundle.Models),
@@ -788,7 +706,7 @@ func buildModelItem(bundle *upstreamSyncBundle, local *upstreamSyncLocal, state 
 	}
 
 	localModels := map[string]string{}
-	if link := state.Groups[strconv.FormatInt(bundle.Group.ID, 10)]; link != nil {
+	if link := state.Groups[upstreamSyncLinkKey(cfg.ID, bundle.Group.ID)]; link != nil {
 		if g := local.groupByID[link.LocalGroupID]; g != nil {
 			id := g.ID
 			item.LocalGroupID = &id
@@ -821,13 +739,13 @@ func buildModelItem(bundle *upstreamSyncBundle, local *upstreamSyncLocal, state 
 	return item
 }
 
-func buildPricingItem(bundle *upstreamSyncBundle, local *upstreamSyncLocal, state *UpstreamSyncState) UpstreamSyncPricingItem {
+func buildPricingItem(bundle *upstreamSyncBundle, local *upstreamSyncLocal, state *UpstreamSyncState, cfg *UpstreamSyncConfig) UpstreamSyncPricingItem {
 	item := UpstreamSyncPricingItem{
 		UpstreamGroupID: bundle.Group.ID,
 		Changes:         []UpstreamSyncChange{},
 	}
 
-	link := state.Groups[strconv.FormatInt(bundle.Group.ID, 10)]
+	link := state.Groups[upstreamSyncLinkKey(cfg.ID, bundle.Group.ID)]
 	if link == nil {
 		return item
 	}
@@ -945,15 +863,16 @@ func buildAccountItems(
 		}
 
 		var matched *Account
+		linkKey := upstreamSyncLinkKey(cfg.ID, key.ID)
 		switch {
-		case state.Accounts[strconv.FormatInt(key.ID, 10)] != nil:
-			link := state.Accounts[strconv.FormatInt(key.ID, 10)]
+		case state.Accounts[linkKey] != nil:
+			link := state.Accounts[linkKey]
 			if acc := local.accountByID[link.LocalAccountID]; acc != nil {
 				matched = acc
 				item.MatchedBy = "映射记录"
 			}
-		case local.accountByKeyID[key.ID] != nil:
-			matched = local.accountByKeyID[key.ID]
+		case local.accountByUpstreamKey[linkKey] != nil:
+			matched = local.accountByUpstreamKey[linkKey]
 			item.MatchedBy = "账号标记"
 		case key.Key != "" && local.accountByAPIKey[key.Key] != nil:
 			matched = local.accountByAPIKey[key.Key]
@@ -1018,6 +937,38 @@ func buildAccountItems(
 			item.Action = "unchanged"
 		}
 		items = append(items, item)
+	}
+
+	// 上游已删除的 key：提示软删本地账号。
+	//
+	// 绝不能硬删：usage_logs.account_id 是 ON DELETE CASCADE，硬删会连带清空用量与账单历史。
+	presentKeys := make(map[int64]bool, len(up.Keys))
+	for _, key := range up.Keys {
+		presentKeys[key.ID] = true
+	}
+	for _, link := range state.Accounts {
+		if link == nil || link.UpstreamID != cfg.ID || presentKeys[link.UpstreamKeyID] {
+			continue
+		}
+		acc := local.accountByID[link.LocalAccountID]
+		if acc == nil {
+			continue
+		}
+		id := acc.ID
+		items = append(items, UpstreamSyncAccountItem{
+			UpstreamKeyID:    link.UpstreamKeyID,
+			Action:           "delete",
+			UpstreamKeyName:  acc.Name,
+			UpstreamGroupID:  link.UpstreamGroupID,
+			LocalAccountID:   &id,
+			LocalAccountName: acc.Name,
+			LocalGroupIDs:    append([]int64(nil), acc.GroupIDs...),
+			MatchedBy:        "映射记录",
+			Changes:          []UpstreamSyncChange{},
+			Warnings: []string{
+				"上游已删除该 key，建议软删本地账号（硬删会连带清空用量与账单历史，因此只做软删）",
+			},
+		})
 	}
 	return items
 }
@@ -1094,7 +1045,7 @@ func (s *UpstreamSyncService) GeneratePriceText(ctx context.Context, req *Upstre
 	if req == nil || req.UpstreamGroupID <= 0 {
 		return nil, infraerrors.BadRequest("UPSTREAM_SYNC_INVALID_GROUP", "请指定上游分组")
 	}
-	cfg, err := s.loadConfig(ctx)
+	cfg, err := s.resolveUpstream(ctx, req.UpstreamID)
 	if err != nil {
 		return nil, err
 	}
@@ -1237,7 +1188,7 @@ func (s *UpstreamSyncService) Apply(ctx context.Context, req *UpstreamSyncApplyR
 	if req == nil {
 		return nil, infraerrors.BadRequest("UPSTREAM_SYNC_INVALID_REQUEST", "请求不能为空")
 	}
-	cfg, err := s.loadConfig(ctx)
+	cfg, err := s.resolveUpstream(ctx, req.UpstreamID)
 	if err != nil {
 		return nil, err
 	}
@@ -1296,6 +1247,20 @@ func (s *UpstreamSyncService) Apply(ctx context.Context, req *UpstreamSyncApplyR
 		state.LastSyncAt = time.Now()
 		if err := s.saveState(ctx, s.mergeStoredState(ctx, state, removedGroups)); err != nil {
 			result.Errors = append(result.Errors, err.Error())
+		}
+
+		// 冒烟验证放在状态保存之后：只读刚建好的账号，不影响映射写入。
+		if smokeTestEnabled(req.SmokeTest) {
+			verifications, cost := s.runSmokeTests(ctx, cfg, up, req.Accounts, result.Accounts)
+			result.Verifications = verifications
+			result.SmokeTestCost = cost
+			for _, v := range verifications {
+				if v.OK {
+					continue
+				}
+				result.Warnings = append(result.Warnings, fmt.Sprintf(
+					"账号「%s」冒烟验证未通过（HTTP %d）：%s", v.AccountName, v.HTTPStatus, v.Message))
+			}
 		}
 	}
 	return result, nil
@@ -1392,7 +1357,7 @@ func (s *UpstreamSyncService) applyGroupDecision(
 		return outcome
 
 	case "unlink":
-		delete(state.Groups, strconv.FormatInt(decision.UpstreamGroupID, 10))
+		delete(state.Groups, upstreamSyncLinkKey(cfg.ID, decision.UpstreamGroupID))
 		outcome.Status = "applied"
 		outcome.Message = "已解除映射"
 		return outcome
@@ -1431,6 +1396,97 @@ func (s *UpstreamSyncService) applyGroupDecision(
 		outcome.Message = "已停用分组「" + group.Name + "」"
 		return outcome
 
+	case "delete":
+		if decision.LocalGroupID == nil {
+			outcome.Status = "failed"
+			outcome.Message = "缺少本地分组 ID"
+			return outcome
+		}
+		group := local.groupByID[*decision.LocalGroupID]
+		if group == nil {
+			outcome.Status = "failed"
+			outcome.Message = "本地分组不存在"
+			return outcome
+		}
+		// 三段式的最后一段：必须先停用，确认没有流量后再删。
+		if !strings.EqualFold(group.Status, StatusDisabled) {
+			outcome.Status = "failed"
+			outcome.Message = "请先停用该分组，确认没有流量后再删除"
+			return outcome
+		}
+
+		impact := s.groupImpact(ctx, group.ID)
+		var target *Group
+		if impact.RequiresMigration {
+			if decision.MigrateToGroupID == nil || *decision.MigrateToGroupID <= 0 {
+				outcome.Status = "failed"
+				outcome.Message = fmt.Sprintf(
+					"该分组仍被 %d 个 key 与 %d 个订阅绑定：直接删除会让 key 失效、订阅被连带删除，必须先指定迁移目标分组",
+					impact.APIKeyCount, impact.SubscriptionCount)
+				return outcome
+			}
+			if *decision.MigrateToGroupID == group.ID {
+				outcome.Status = "failed"
+				outcome.Message = "迁移目标不能是分组本身"
+				return outcome
+			}
+			target = local.groupByID[*decision.MigrateToGroupID]
+			if target == nil {
+				outcome.Status = "failed"
+				outcome.Message = "迁移目标分组不存在"
+				return outcome
+			}
+			if !strings.EqualFold(target.Status, StatusActive) {
+				outcome.Status = "failed"
+				outcome.Message = "迁移目标分组必须是启用状态"
+				return outcome
+			}
+		}
+
+		if dryRun {
+			outcome.Status = "applied"
+			outcome.LocalID = &group.ID
+			outcome.Message = fmt.Sprintf("演练：将删除分组「%s」（绑定 key %d、订阅 %d、近 %d 天请求 %d）",
+				group.Name, impact.APIKeyCount, impact.SubscriptionCount, upstreamSyncUsageWindowDays, impact.RequestsLast30d)
+			if target != nil {
+				outcome.Message += "，并把绑定迁移到「" + target.Name + "」"
+			}
+			return outcome
+		}
+
+		migratedKeys, migratedSubs, skippedSubs := int64(0), int64(0), int64(0)
+		if target != nil {
+			var err error
+			migratedKeys, migratedSubs, skippedSubs, err = s.migrateGroupBindings(ctx, group.ID, target.ID)
+			if err != nil {
+				outcome.Status = "failed"
+				outcome.Message = "迁移绑定失败：" + err.Error()
+				return outcome
+			}
+			if skippedSubs > 0 {
+				// 这些订阅的用户在目标分组已有订阅，无法迁移；继续删除会连带删掉它们。
+				outcome.Status = "failed"
+				outcome.Message = fmt.Sprintf(
+					"已迁移 %d 个 key 与 %d 个订阅，但有 %d 个订阅因用户在目标分组已有订阅而无法迁移；为避免连带删除，已中止删除，请人工处理",
+					migratedKeys, migratedSubs, skippedSubs)
+				return outcome
+			}
+		}
+
+		if err := s.admin.DeleteGroup(ctx, group.ID); err != nil {
+			outcome.Status = "failed"
+			outcome.Message = err.Error()
+			return outcome
+		}
+		delete(state.Groups, upstreamSyncLinkKey(cfg.ID, decision.UpstreamGroupID))
+		outcome.Status = "applied"
+		outcome.LocalID = &group.ID
+		outcome.Message = "已删除分组「" + group.Name + "」"
+		if target != nil {
+			outcome.Message += fmt.Sprintf("，并把 %d 个 key 与 %d 个订阅迁移到「%s」", migratedKeys, migratedSubs, target.Name)
+		}
+		return outcome
+
 	case "create":
 		if bundle == nil {
 			outcome.Status = "failed"
@@ -1458,6 +1514,18 @@ func (s *UpstreamSyncService) applyGroupDecision(
 			outcome.Message = "名称或描述包含不可对外的信息：" + strings.Join(leaks, "、")
 			return outcome
 		}
+		// 多上游并存时靠前缀区分来源，新建分组名必须带前缀。
+		if !upstreamSyncNameHasPrefix(name, cfg.Prefix) {
+			outcome.Status = "failed"
+			outcome.Message = "新建分组名必须带上游前缀，例如「" + upstreamSyncPrefixedName(cfg.Prefix, bundle.Group.Name) + "」"
+			return outcome
+		}
+		// 本地重名必须人工改名：自动加后缀会把来源信息暴露给用户。
+		if dup := findLocalGroupByName(local, name); dup != nil {
+			outcome.Status = "failed"
+			outcome.Message = fmt.Sprintf("本地已存在同名分组「%s」（ID %d），请改名后再同步", dup.Name, dup.ID)
+			return outcome
+		}
 		targetRate := roundRate(bundle.Group.RateMultiplier * cfg.Markup)
 		if dryRun {
 			outcome.Status = "applied"
@@ -1481,7 +1549,8 @@ func (s *UpstreamSyncService) applyGroupDecision(
 			return outcome
 		}
 
-		state.Groups[strconv.FormatInt(bundle.Group.ID, 10)] = &UpstreamSyncGroupLink{
+		state.Groups[upstreamSyncLinkKey(cfg.ID, bundle.Group.ID)] = &UpstreamSyncGroupLink{
+			UpstreamID:       cfg.ID,
 			UpstreamGroupID:  bundle.Group.ID,
 			LocalGroupID:     group.ID,
 			LocalChannelID:   channel.ID,
@@ -1570,11 +1639,13 @@ func (s *UpstreamSyncService) applyGroupDecision(
 			}
 		}
 
-		link := state.Groups[strconv.FormatInt(bundle.Group.ID, 10)]
+		linkKey := upstreamSyncLinkKey(cfg.ID, bundle.Group.ID)
+		link := state.Groups[linkKey]
 		if link == nil {
-			link = &UpstreamSyncGroupLink{UpstreamGroupID: bundle.Group.ID}
-			state.Groups[strconv.FormatInt(bundle.Group.ID, 10)] = link
+			link = &UpstreamSyncGroupLink{UpstreamID: cfg.ID, UpstreamGroupID: bundle.Group.ID}
+			state.Groups[linkKey] = link
 		}
+		link.UpstreamID = cfg.ID
 		link.LocalGroupID = updated.ID
 		if channel != nil {
 			link.LocalChannelID = channel.ID
@@ -1583,6 +1654,8 @@ func (s *UpstreamSyncService) applyGroupDecision(
 		link.LastUpstreamRate = bundle.Group.RateMultiplier
 		link.LastMarkup = cfg.Markup
 		link.ModelCount = len(bundle.Models)
+		link.MissingCount = 0
+		link.MissingSince = time.Time{}
 		link.UpdatedAt = time.Now()
 
 		outcome.Status = "applied"
@@ -1840,23 +1913,26 @@ func (s *UpstreamSyncService) applyAccountDecision(
 			break
 		}
 	}
-	if key == nil {
+
+	action := strings.ToLower(strings.TrimSpace(decision.Action))
+	linkKey := upstreamSyncLinkKey(cfg.ID, decision.UpstreamKeyID)
+
+	// 上游已删除的 key 只允许 delete / disable / skip：凭据已经不存在，不能再创建或更新。
+	if key == nil && action != "delete" && action != "disable" && action != "skip" && action != "" {
 		outcome.Status = "failed"
 		outcome.Message = "上游不存在该 key"
 		return outcome
 	}
 
-	linkKey := strconv.FormatInt(key.ID, 10)
-	targetGroupID := decision.LocalAccountID
-	_ = targetGroupID
-
-	// 目标分组：优先取映射，其次取上游分组对应的本地分组。
+	// 目标分组：取上游分组对应的本地分组。
 	var groupID int64
-	if link := state.Groups[strconv.FormatInt(key.GroupID, 10)]; link != nil {
-		groupID = link.LocalGroupID
+	if key != nil {
+		if link := state.Groups[upstreamSyncLinkKey(cfg.ID, key.GroupID)]; link != nil {
+			groupID = link.LocalGroupID
+		}
 	}
 
-	switch strings.ToLower(strings.TrimSpace(decision.Action)) {
+	switch action {
 	case "", "skip":
 		outcome.Status = "skipped"
 		outcome.Message = "已跳过"
@@ -1894,6 +1970,52 @@ func (s *UpstreamSyncService) applyAccountDecision(
 		outcome.Status = "applied"
 		outcome.LocalID = &account.ID
 		outcome.Message = "已停用账号「" + account.Name + "」"
+		return outcome
+
+	case "delete":
+		localID := decision.LocalAccountID
+		if localID == nil {
+			if link := state.Accounts[linkKey]; link != nil {
+				localID = &link.LocalAccountID
+			}
+		}
+		if localID == nil {
+			outcome.Status = "failed"
+			outcome.Message = "缺少本地账号 ID"
+			return outcome
+		}
+		account := local.accountByID[*localID]
+		if account == nil {
+			outcome.Status = "failed"
+			outcome.Message = "本地账号不存在"
+			return outcome
+		}
+		if dryRun {
+			outcome.Status = "applied"
+			outcome.LocalID = &account.ID
+			outcome.Message = "演练：将软删账号「" + account.Name + "」（保留用量与账单历史）"
+			return outcome
+		}
+
+		// 只软删：usage_logs.account_id 是 ON DELETE CASCADE，硬删会清空账单历史。
+		// 先在 extra 里记下来源与删除时间，方便误删后人工恢复。
+		if err := s.admin.UpdateAccountExtra(ctx, account.ID, map[string]any{
+			UpstreamSyncAccountUpstreamIDExtraKey: cfg.ID,
+			UpstreamSyncAccountDeletedAtExtraKey:  time.Now().Format(time.RFC3339),
+		}); err != nil {
+			outcome.Message = "记录删除来源失败（不影响删除）：" + err.Error()
+		}
+		if err := s.admin.DeleteAccount(ctx, account.ID); err != nil {
+			outcome.Status = "failed"
+			outcome.Message = err.Error()
+			return outcome
+		}
+		delete(state.Accounts, linkKey)
+		outcome.Status = "applied"
+		outcome.LocalID = &account.ID
+		if outcome.Message == "" {
+			outcome.Message = "已软删账号「" + account.Name + "」（用量与账单历史保留）"
+		}
 		return outcome
 
 	case "create":
@@ -1939,7 +2061,10 @@ func (s *UpstreamSyncService) applyAccountDecision(
 				"header_override_enabled": true,
 				"header_overrides":        map[string]any{"user-agent": upstreamSyncAccountUserAgent(platform)},
 			},
-			Extra:                 map[string]any{UpstreamSyncAccountKeyIDExtraKey: key.ID},
+			Extra: map[string]any{
+				UpstreamSyncAccountKeyIDExtraKey:      key.ID,
+				UpstreamSyncAccountUpstreamIDExtraKey: cfg.ID,
+			},
 			GroupIDs:              []int64{groupID},
 			Concurrency:           10,
 			Priority:              50,
@@ -1954,6 +2079,7 @@ func (s *UpstreamSyncService) applyAccountDecision(
 			return outcome
 		}
 		state.Accounts[linkKey] = &UpstreamSyncAccountLink{
+			UpstreamID:      cfg.ID,
 			UpstreamKeyID:   key.ID,
 			LocalAccountID:  account.ID,
 			UpstreamGroupID: key.GroupID,
@@ -2011,6 +2137,7 @@ func (s *UpstreamSyncService) applyAccountDecision(
 			return outcome
 		}
 		state.Accounts[linkKey] = &UpstreamSyncAccountLink{
+			UpstreamID:      cfg.ID,
 			UpstreamKeyID:   key.ID,
 			LocalAccountID:  updated.ID,
 			UpstreamGroupID: key.GroupID,
@@ -2030,6 +2157,23 @@ func (s *UpstreamSyncService) applyAccountDecision(
 }
 
 // --- 工具函数 ---
+
+// findLocalGroupByName 按名称（大小写不敏感）查找本地分组，用于新建分组时的重名检测。
+func findLocalGroupByName(local *upstreamSyncLocal, name string) *Group {
+	if local == nil {
+		return nil
+	}
+	target := strings.ToLower(strings.TrimSpace(name))
+	if target == "" {
+		return nil
+	}
+	for i := range local.groups {
+		if strings.ToLower(strings.TrimSpace(local.groups[i].Name)) == target {
+			return &local.groups[i]
+		}
+	}
+	return nil
+}
 
 // resolveUpstreamSyncAccountPlatform 决定新建账号的平台。
 //

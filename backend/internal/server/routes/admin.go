@@ -141,8 +141,9 @@ func RegisterAdminRoutes(
 func registerUpstreamSyncRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	upstreamSync := admin.Group("/upstream-sync")
 	{
-		upstreamSync.GET("/config", h.Admin.UpstreamSync.GetConfig)
-		upstreamSync.PUT("/config", h.Admin.UpstreamSync.UpdateConfig)
+		upstreamSync.GET("/config", h.Admin.UpstreamSync.ListUpstreams)
+		upstreamSync.PUT("/config", h.Admin.UpstreamSync.SaveUpstream)
+		upstreamSync.DELETE("/config/:id", h.Admin.UpstreamSync.DeleteUpstream)
 		upstreamSync.POST("/test", h.Admin.UpstreamSync.TestConnection)
 		upstreamSync.GET("/state", h.Admin.UpstreamSync.GetState)
 		upstreamSync.POST("/preview", h.Admin.UpstreamSync.Preview)
