@@ -166,10 +166,13 @@ type UpstreamSyncText struct {
 
 // UpstreamSyncCandidate 未建立映射时给出的本地分组候选。
 type UpstreamSyncCandidate struct {
-	LocalGroupID int64   `json:"local_group_id"`
-	Name         string  `json:"name"`
-	Score        float64 `json:"score"`
-	Reason       string  `json:"reason"`
+	LocalGroupID   int64   `json:"local_group_id"`
+	Name           string  `json:"name"`
+	Score          float64 `json:"score"`
+	Reason         string  `json:"reason"`
+	IsExclusive    bool    `json:"is_exclusive"`
+	Description    string  `json:"description"`
+	RateMultiplier float64 `json:"rate_multiplier"`
 }
 
 // UpstreamSyncGroupItem 分组维度的差异条目。

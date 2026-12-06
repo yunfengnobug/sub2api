@@ -59,6 +59,7 @@ export default {
       current: '当前',
       include: '纳入本次同步',
       target: '写入目标',
+      skip: '跳过（暂不同步）',
       createNew: '新建分组',
       bindTo: '绑定到已有分组',
       confirmText: '确认名称与描述',

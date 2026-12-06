@@ -71,6 +71,9 @@ export interface UpstreamSyncCandidate {
   name: string
   score: number
   reason: string
+  is_exclusive: boolean
+  description: string
+  rate_multiplier: number
 }
 
 export interface UpstreamSyncGroupItem {

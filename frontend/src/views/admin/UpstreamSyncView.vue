@@ -181,7 +181,12 @@
             <!-- 映射选择 -->
             <div v-if="item.action === 'unmapped'" class="mt-3 flex flex-wrap items-center gap-2 text-sm">
               <span class="text-gray-600 dark:text-gray-300">{{ t('admin.upstreamSync.groups.target') }}:</span>
-              <select v-model="groupDecisions[item.upstream_group_id].action" class="input">
+              <select
+                v-model="groupDecisions[item.upstream_group_id].action"
+                class="input"
+                @change="onGroupActionChange(item)"
+              >
+                <option value="skip">{{ t('admin.upstreamSync.groups.skip') }}</option>
                 <option value="create">{{ t('admin.upstreamSync.groups.createNew') }}</option>
                 <option
                   v-for="c in item.candidates || []"
@@ -570,9 +575,12 @@ function seedDecisions(data: UpstreamSyncPlan) {
   for (const key of Object.keys(accountDecisions)) delete accountDecisions[Number(key)]
 
   for (const item of data.groups) {
+    // 未绑定的上游分组默认「跳过且不勾选」：直接新建会产生重复分组，
+    // 必须由管理员显式选择「绑定到已有分组」或「新建分组」。
+    const unmapped = item.action === 'unmapped'
     groupDecisions[item.upstream_group_id] = {
-      selected: item.action === 'create' || item.action === 'update' || item.action === 'unmapped',
-      action: item.action === 'unmapped' ? 'create' : item.action,
+      selected: item.action === 'create' || item.action === 'update',
+      action: unmapped ? 'skip' : item.action,
       localGroupId: item.local_group_id,
       name: item.text.suggested_name || item.text.current_name || item.text.upstream_name,
       description: item.text.suggested_description || item.text.current_description || '',
@@ -586,6 +594,38 @@ function seedDecisions(data: UpstreamSyncPlan) {
       action: item.action,
       localAccountId: item.local_account_id
     }
+  }
+}
+
+// 绑定到已有分组时，默认沿用本地分组现成的名称、描述与专属状态，
+// 避免把上游文案或上游的 is_exclusive=false 直接盖到我们自己的分组上。
+function onGroupActionChange(item: UpstreamSyncGroupItem) {
+  const decision = groupDecisions[item.upstream_group_id]
+  if (!decision) return
+  if (decision.action.startsWith('bind:')) {
+    const localId = Number(decision.action.slice(5))
+    const candidate = (item.candidates || []).find((c) => c.local_group_id === localId)
+    decision.localGroupId = localId
+    decision.selected = true
+    decision.confirmText = false
+    if (candidate) {
+      decision.name = candidate.name
+      decision.description = candidate.description || ''
+      decision.isExclusive = candidate.is_exclusive
+    }
+    return
+  }
+  if (decision.action === 'create') {
+    decision.localGroupId = null
+    decision.name = item.text.suggested_name || item.text.upstream_name
+    decision.description = item.text.suggested_description || ''
+    decision.isExclusive = item.is_exclusive
+    decision.confirmText = false
+    return
+  }
+  if (decision.action === 'skip') {
+    decision.selected = false
+    decision.confirmText = false
   }
 }
 
