@@ -531,22 +531,14 @@ const routes: RouteRecordRaw[] = [
     meta: {
       requiresAuth: true,
       requiresAdmin: true,
-      title: 'Upstream Sync',
+      title: 'Upstream',
       titleKey: 'admin.upstreamSync.title',
       descriptionKey: 'admin.upstreamSync.description'
     }
   },
   {
     path: '/admin/easy-upstream',
-    name: 'AdminEasyUpstream',
-    component: () => import('@/views/admin/EasyUpstreamView.vue'),
-    meta: {
-      requiresAuth: true,
-      requiresAdmin: true,
-      title: '上游快速接入',
-      titleKey: 'admin.easyUpstream.title',
-      descriptionKey: 'admin.easyUpstream.description'
-    }
+    redirect: '/admin/upstream-sync?onboard=1'
   },
   {
     path: '/admin/subscriptions',
