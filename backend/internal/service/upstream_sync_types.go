@@ -97,6 +97,9 @@ type UpstreamSyncConfigView struct {
 	NextRunAt                *time.Time `json:"next_run_at,omitempty"`
 	PendingSafe              int        `json:"pending_safe,omitempty"`
 	PendingManual            int        `json:"pending_manual,omitempty"`
+	ConsecutiveFailures      int        `json:"consecutive_failures,omitempty"`
+	AdminNotice              string     `json:"admin_notice,omitempty"`
+	LastSummary              string     `json:"last_summary,omitempty"`
 }
 
 // UpstreamSyncConfigInput 保存配置的入参；Password 为空表示保留原密码。
@@ -130,6 +133,11 @@ type UpstreamSyncUpstreamStatus struct {
 	PendingManual            int                        `json:"pending_manual"`
 	PendingModels            []UpstreamSyncPendingModel `json:"pending_models,omitempty"`
 	ReplacePendingModels     bool                       `json:"-"`
+	ConsecutiveFailures      int                        `json:"consecutive_failures,omitempty"`
+	AdminNotice              string                     `json:"admin_notice,omitempty"`
+	LastSummary              string                     `json:"last_summary,omitempty"`
+	TouchFailure             bool                       `json:"-"`
+	TouchSuccess             bool                       `json:"-"`
 	UpdatedAt                time.Time                  `json:"updated_at"`
 }
 

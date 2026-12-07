@@ -54,7 +54,9 @@ export default {
       backfilling: 'Updating names...',
       noLinks: 'This upstream has no mapped groups yet.',
       missingPrefix: 'missing prefix',
-      statusLine: 'Last sync {last}, next {next}. {safe} safe changes, {manual} waiting for confirmation.'
+      statusLine: 'Last sync {last}, next {next}. {safe} safe changes, {manual} waiting for confirmation.',
+      lastError: 'Latest error',
+      failureNotice: 'Scheduled sync failed {count} times in a row. {error}'
     },
     onboard: {
       open: 'Connect upstream',

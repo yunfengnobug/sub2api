@@ -49,7 +49,9 @@ export default {
       backfilling: '正在补前缀...',
       noLinks: '这个上游还没有映射分组。',
       missingPrefix: '缺少前缀',
-      statusLine: '最近同步 {last}，下次 {next}。可自动应用 {safe} 项，需人工确认 {manual} 项。'
+      statusLine: '最近同步 {last}，下次 {next}。可自动应用 {safe} 项，需人工确认 {manual} 项。',
+      lastError: '最近一次错误',
+      failureNotice: '定时同步已连续失败 {count} 次。{error}'
     },
     onboard: {
       open: '接入上游',

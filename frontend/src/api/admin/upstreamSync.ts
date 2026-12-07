@@ -29,6 +29,9 @@ export interface UpstreamSyncConfigView {
   next_run_at?: string
   pending_safe?: number
   pending_manual?: number
+  consecutive_failures?: number
+  admin_notice?: string
+  last_summary?: string
 }
 
 export interface UpstreamSyncConfigInput {

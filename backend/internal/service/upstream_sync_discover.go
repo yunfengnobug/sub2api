@@ -693,6 +693,18 @@ func (s *UpstreamSyncService) rememberUpstreamStatus(ctx context.Context, upstre
 			prev.PendingModels = patch.PendingModels
 		}
 	}
+	if patch.TouchFailure {
+		prev.ConsecutiveFailures++
+		prev.LastSummary = ""
+		if prev.ConsecutiveFailures >= 2 {
+			prev.AdminNotice = upstreamSyncFailureNotice(prev.ConsecutiveFailures, prev.LastError)
+		}
+	}
+	if patch.TouchSuccess {
+		prev.ConsecutiveFailures = 0
+		prev.AdminNotice = ""
+		prev.LastSummary = patch.LastSummary
+	}
 	if !patch.UpdatedAt.IsZero() {
 		prev.UpdatedAt = patch.UpdatedAt
 	} else {

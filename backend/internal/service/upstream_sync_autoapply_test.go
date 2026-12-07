@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -60,6 +61,44 @@ func TestUpstreamSyncKeyRotationDoesNotExposeTheKey(t *testing.T) {
 	require.True(t, upstreamSyncKeyRotated(link, "sk-new"))
 	require.False(t, upstreamSyncKeyRotated(link, "sk-old"))
 	require.False(t, upstreamSyncKeyRotated(nil, "sk-new"))
+}
+
+func TestConsecutiveScheduleFailuresRaiseAnAdminNotice(t *testing.T) {
+	svc := &UpstreamSyncService{settings: &upstreamSyncMemSettings{values: map[string]string{}}}
+	ctx := context.Background()
+	fail := false
+	svc.rememberUpstreamStatus(ctx, "up1", &UpstreamSyncUpstreamStatus{
+		AuthOK:       &fail,
+		LastError:    "dial timeout",
+		TouchFailure: true,
+	})
+	first := svc.loadUpstreamStatus(ctx).Upstreams["up1"]
+	require.Equal(t, 1, first.ConsecutiveFailures)
+	require.Empty(t, first.AdminNotice)
+	require.Equal(t, "dial timeout", first.LastError)
+
+	svc.rememberUpstreamStatus(ctx, "up1", &UpstreamSyncUpstreamStatus{
+		AuthOK:       &fail,
+		LastError:    "dial timeout",
+		TouchFailure: true,
+	})
+	second := svc.loadUpstreamStatus(ctx).Upstreams["up1"]
+	require.Equal(t, 2, second.ConsecutiveFailures)
+	require.Contains(t, second.AdminNotice, "连续失败 2 次")
+	require.Contains(t, second.AdminNotice, "dial timeout")
+	require.NotContains(t, second.AdminNotice, "@")
+
+	ok := true
+	svc.rememberUpstreamStatus(ctx, "up1", &UpstreamSyncUpstreamStatus{
+		AuthOK:       &ok,
+		TouchSuccess: true,
+		LastSummary:  upstreamSyncScheduleSummary(true, 2, 1),
+	})
+	done := svc.loadUpstreamStatus(ctx).Upstreams["up1"]
+	require.Equal(t, 0, done.ConsecutiveFailures)
+	require.Empty(t, done.AdminNotice)
+	require.Empty(t, done.LastError)
+	require.Equal(t, "自动应用了 2 项，还需确认 1 项", done.LastSummary)
 }
 
 func TestNextUpstreamSyncRun(t *testing.T) {

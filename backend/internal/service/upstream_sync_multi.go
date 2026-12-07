@@ -331,6 +331,9 @@ func applyUpstreamStatus(view *UpstreamSyncConfigView, status *UpstreamSyncUpstr
 	view.NextRunAt = status.NextRunAt
 	view.PendingSafe = status.PendingSafe
 	view.PendingManual = status.PendingManual
+	view.ConsecutiveFailures = status.ConsecutiveFailures
+	view.AdminNotice = status.AdminNotice
+	view.LastSummary = status.LastSummary
 }
 
 // SaveUpstream 新增或更新一个上游配置；密码为空表示保留原密码。

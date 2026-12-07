@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -72,9 +73,10 @@ func (s *UpstreamSyncService) syncUpstreamOnSchedule(ctx context.Context, cfg *U
 		ok := false
 		retry := now.Add(10 * time.Minute)
 		s.rememberUpstreamStatus(ctx, cfg.ID, &UpstreamSyncUpstreamStatus{
-			AuthOK:    &ok,
-			LastError: err.Error(),
-			NextRunAt: &retry,
+			AuthOK:       &ok,
+			LastError:    err.Error(),
+			NextRunAt:    &retry,
+			TouchFailure: true,
 		})
 		return
 	}
@@ -89,6 +91,7 @@ func (s *UpstreamSyncService) syncUpstreamOnSchedule(ctx context.Context, cfg *U
 				PendingManual: manual,
 				LastSyncAt:    &now,
 				NextRunAt:     &next,
+				TouchFailure:  true,
 			})
 			return
 		}
@@ -103,7 +106,31 @@ func (s *UpstreamSyncService) syncUpstreamOnSchedule(ctx context.Context, cfg *U
 		PendingManual: manual,
 		LastSyncAt:    &now,
 		NextRunAt:     &next,
+		TouchSuccess:  true,
+		LastSummary:   upstreamSyncScheduleSummary(cfg.AutoApply, safe, manual),
 	})
+}
+
+func upstreamSyncScheduleSummary(autoApply bool, safe, manual int) string {
+	if autoApply {
+		return fmt.Sprintf("自动应用了 %d 项，还需确认 %d 项", safe, manual)
+	}
+	if safe == 0 && manual == 0 {
+		return ""
+	}
+	return fmt.Sprintf("可自动应用 %d 项，还需确认 %d 项", safe, manual)
+}
+
+// upstreamSyncFailureNotice 只在管理后台展示，不发邮件。
+func upstreamSyncFailureNotice(failures int, lastError string) string {
+	msg := strings.TrimSpace(lastError)
+	if len([]rune(msg)) > 240 {
+		msg = string([]rune(msg)[:240])
+	}
+	if msg == "" {
+		return fmt.Sprintf("定时同步已连续失败 %d 次", failures)
+	}
+	return fmt.Sprintf("定时同步已连续失败 %d 次：%s", failures, msg)
 }
 
 // ApplySafe 只写入安全差异，新建分组、停用和文案仍留在预览里。

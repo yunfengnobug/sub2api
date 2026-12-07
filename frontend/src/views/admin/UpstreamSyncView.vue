@@ -1,6 +1,17 @@
 <template>
   <AppLayout>
-    <div class="space-y-6">
+      <div class="space-y-6">
+      <div
+        v-if="(currentUpstream?.consecutive_failures || 0) >= 2"
+        class="rounded-lg border border-red-300 bg-red-50 p-4 text-sm text-red-700 dark:border-red-800 dark:bg-red-950/40 dark:text-red-200"
+      >
+        {{
+          t('admin.upstreamSync.config.failureNotice', {
+            count: currentUpstream?.consecutive_failures || 0,
+            error: currentUpstream?.last_error || ''
+          })
+        }}
+      </div>
       <!-- 页面标题 -->
       <div class="flex flex-wrap items-start justify-between gap-3">
         <div>
@@ -40,6 +51,9 @@
             >
               {{ t('admin.upstreamSync.config.deleteUpstream') }}
             </button>
+            <span v-if="currentUpstream?.last_error" class="text-sm font-medium text-red-600 dark:text-red-400">
+              {{ t('admin.upstreamSync.config.lastError') }}：{{ currentUpstream.last_error }}
+            </span>
           </div>
         </div>
         <div class="grid gap-4 md:grid-cols-2">
@@ -344,6 +358,9 @@
               manual: currentUpstream.pending_manual || 0
             })
           }}
+        </p>
+        <p v-if="currentUpstream?.last_summary" class="mt-1 text-sm text-gray-700 dark:text-gray-200">
+          {{ currentUpstream.last_summary }}
         </p>
 
         <div v-if="plan" class="mt-4 rounded-lg bg-gray-50 p-3 text-sm dark:bg-dark-700">
