@@ -32,7 +32,7 @@ type EasyUpstreamAccountInput struct {
 	Name string `json:"name"`
 	// APIKey 上游密钥。
 	APIKey string `json:"api_key"`
-	// BaseURL 上游站点根域。带 /v1 也会被自动剥掉。
+	// BaseURL 上游站点根域。可以带或不带 /v1，落库时按平台决定是否保留。
 	BaseURL string `json:"base_url"`
 	// Concurrency 并发数，0 时取默认 5。
 	Concurrency int `json:"concurrency"`
@@ -193,23 +193,27 @@ func EasyUpstreamPlatforms() []EasyUpstreamPlatformOption {
 	}
 }
 
-// normalizeEasyUpstreamBaseURL 剥掉尾部版本段。
+// easyUpstreamAccountCredentials 按平台写入账号地址，不再对所有平台一刀切剥掉 /v1。
 //
-// anthropic 协议走朴素拼接 base + "/v1/messages"，base 带 /v1 会拼出
-// "/v1/v1/messages" 导致上游 404；chat/responses 走版本感知拼接不带也没事。
-// 所以统一剥掉，两种协议都正确。
-func normalizeEasyUpstreamBaseURL(raw string) (string, []string) {
-	root := strings.TrimRight(strings.TrimSpace(raw), "/")
-	notes := make([]string, 0, 2)
-	for _, suffix := range []string{"/v1beta", "/v1"} {
-		if strings.HasSuffix(root, suffix) {
-			root = strings.TrimSuffix(root, suffix)
-			notes = append(notes, fmt.Sprintf(
-				"base_url 末尾的 %s 已自动剥除（否则 anthropic 协议会拼出 %s/v1/messages 而 404）",
-				suffix, suffix+"/v1"))
-		}
+// OpenAI 兼容与 Grok 需要带 /v1 的基址；Anthropic / Gemini 以及多协议供应商的
+// Messages 基址保持站点根域。模型映射仍由调用方按分组模型列表填入。
+func easyUpstreamAccountCredentials(platform, rawBase, apiKey string, models []string) (map[string]any, []string, error) {
+	if !upstreamSyncPlatformSupported(platform) {
+		return nil, nil, fmt.Errorf("平台 %s 尚未适配，无法确定上游路径", platform)
 	}
-	return root, notes
+	mapping := make(map[string]any, len(models))
+	for _, m := range models {
+		mapping[m] = m
+	}
+	creds := map[string]any{
+		"api_key":       apiKey,
+		"model_mapping": mapping,
+	}
+	creds, notes, ok := applyUpstreamSyncEndpoint(creds, rawBase, platform)
+	if !ok {
+		return nil, nil, fmt.Errorf("平台 %s 的上游地址无效", platform)
+	}
+	return creds, notes, nil
 }
 
 // easyUpstreamHostVariants 返回该主机名需要拦截的所有写法。
@@ -495,7 +499,7 @@ func (s *EasyUpstreamService) Preview(ctx context.Context, input *EasyUpstreamIn
 		}
 		for _, a := range g.Accounts {
 			item.Accounts = append(item.Accounts, a.Name)
-			if _, notes := normalizeEasyUpstreamBaseURL(a.BaseURL); len(notes) > 0 {
+			if _, notes, err := easyUpstreamAccountCredentials(g.Platform, a.BaseURL, a.APIKey, g.Models); err == nil {
 				item.Normalizations = append(item.Normalizations, notes...)
 			}
 		}
@@ -594,7 +598,6 @@ func (s *EasyUpstreamService) Apply(ctx context.Context, input *EasyUpstreamInpu
 			if idx > 0 {
 				priority = 100
 			}
-			baseURL, _ := normalizeEasyUpstreamBaseURL(a.BaseURL)
 			concurrency := a.Concurrency
 			if concurrency <= 0 {
 				concurrency = 5
@@ -602,14 +605,10 @@ func (s *EasyUpstreamService) Apply(ctx context.Context, input *EasyUpstreamInpu
 
 			// model_mapping 是绕过平台官方模型白名单的唯一手段
 			// （DeepSeek 的 deepseekServableModels 不含 v4.1-flash 这类新名）
-			mapping := make(map[string]any, len(g.Models))
-			for _, m := range g.Models {
-				mapping[m] = m
-			}
-			creds := map[string]any{
-				"api_key":       a.APIKey,
-				"base_url":      baseURL,
-				"model_mapping": mapping,
+			// 地址按平台写入：OpenAI / Grok 保留 /v1，Anthropic / Gemini / Messages 用根域。
+			creds, _, err := easyUpstreamAccountCredentials(g.Platform, a.BaseURL, a.APIKey, g.Models)
+			if err != nil {
+				return nil, fmt.Errorf("分组「%s」的账号「%s」：%w", g.Name, a.Name, err)
 			}
 
 			accID, err := s.ensureAccount(ctx, g, a, creds, concurrency, priority, item.GroupID)

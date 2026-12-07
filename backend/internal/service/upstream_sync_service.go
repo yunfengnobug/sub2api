@@ -940,11 +940,13 @@ func buildAccountItems(
 				To:    []int64{*item.TargetGroupID},
 			})
 		}
-		if base := strings.TrimSpace(matched.GetCredential("base_url")); base != "" {
+		if upstreamSyncEndpointDrift(matched.Credentials, cfg.BaseURL, matched.Platform) {
 			expected := upstreamSyncAccountBaseURL(cfg.BaseURL, matched.Platform)
-			if !strings.EqualFold(strings.TrimRight(base, "/"), expected) {
-				item.Warnings = append(item.Warnings, "账号 base_url 与当前上游地址不一致，同步时不会自动修改")
-			}
+			item.Changes = append(item.Changes, UpstreamSyncChange{
+				Field: "base_url",
+				From:  strings.TrimSpace(matched.GetCredential("base_url")),
+				To:    expected,
+			})
 		}
 
 		switch {
@@ -2069,18 +2071,24 @@ func (s *UpstreamSyncService) applyAccountDecision(
 		if name == "" {
 			name = "key-" + strconv.FormatInt(key.ID, 10)
 		}
+		creds := map[string]any{
+			"api_key": key.Key,
+			// 上游站点前置 Cloudflare，无 User-Agent 的请求会被 error code 1010 拦截；
+			// api_key 账号不走 Claude Code 指纹分支，不会自动补 UA，必须显式覆写。
+			"header_override_enabled": true,
+			"header_overrides":        map[string]any{"user-agent": upstreamSyncAccountUserAgent(platform)},
+		}
+		creds, _, endpointOK := applyUpstreamSyncEndpoint(creds, cfg.BaseURL, platform)
+		if !endpointOK {
+			outcome.Status = "failed"
+			outcome.Message = "无法为平台 " + upstreamSyncPlatformLabel(platform) + " 生成上游地址"
+			return outcome
+		}
 		account, err := s.admin.CreateAccount(ctx, &CreateAccountInput{
-			Name:     name,
-			Platform: platform,
-			Type:     AccountTypeAPIKey,
-			Credentials: map[string]any{
-				"api_key":  key.Key,
-				"base_url": upstreamSyncAccountBaseURL(cfg.BaseURL, platform),
-				// 上游站点前置 Cloudflare，无 User-Agent 的请求会被 error code 1010 拦截；
-				// api_key 账号不走 Claude Code 指纹分支，不会自动补 UA，必须显式覆写。
-				"header_override_enabled": true,
-				"header_overrides":        map[string]any{"user-agent": upstreamSyncAccountUserAgent(platform)},
-			},
+			Name:        name,
+			Platform:    platform,
+			Type:        AccountTypeAPIKey,
+			Credentials: creds,
 			Extra: map[string]any{
 				UpstreamSyncAccountKeyIDExtraKey:      key.ID,
 				UpstreamSyncAccountUpstreamIDExtraKey: cfg.ID,
@@ -2144,7 +2152,12 @@ func (s *UpstreamSyncService) applyAccountDecision(
 			groupIDs := []int64{groupID}
 			input.GroupIDs = &groupIDs
 		}
-		if input.Name == "" && input.GroupIDs == nil {
+		if upstreamSyncEndpointDrift(account.Credentials, cfg.BaseURL, account.Platform) {
+			if creds, ok := upstreamSyncCredentialsWithEndpoint(account.Credentials, cfg.BaseURL, account.Platform); ok {
+				input.Credentials = creds
+			}
+		}
+		if input.Name == "" && input.GroupIDs == nil && len(input.Credentials) == 0 {
 			outcome.Status = "skipped"
 			outcome.LocalID = &account.ID
 			outcome.Message = "无需更新"

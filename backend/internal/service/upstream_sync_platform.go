@@ -127,23 +127,217 @@ func upstreamSyncPlatformSupported(platform string) bool {
 	return ok
 }
 
+// upstreamSyncSiteRoot 把管理员填写的上游站点地址收成根域。
+//
+// 只去掉末尾的协议版本段（/v1、/v1beta）。这是「站点根」上多出来的版本，
+// 不是供应商自己的路径前缀（例如 /anthropic）。各平台再按适配表决定要不要加回 /v1：
+// OpenAI 兼容与 Grok 的出站是 {base}/chat/completions（Grok 不会自动补 /v1），
+// Anthropic 是朴素的 {base}/v1/messages，Gemini 是 {base}/v1beta/models/...。
+func upstreamSyncSiteRoot(raw string) string {
+	root := strings.TrimRight(strings.TrimSpace(raw), "/")
+	for {
+		lower := strings.ToLower(root)
+		trimmed := false
+		for _, suffix := range []string{"/v1beta", "/v1"} {
+			if strings.HasSuffix(lower, suffix) {
+				root = strings.TrimRight(root[:len(root)-len(suffix)], "/")
+				trimmed = true
+				break
+			}
+		}
+		if !trimmed {
+			return root
+		}
+	}
+}
+
+// upstreamSyncEndpointPlan 写入账号凭据的上游地址。
+//
+// BaseURL 是 credentials.base_url（平台默认协议读它）。
+// 多协议供应商（DeepSeek / Kimi / 智谱 / MiniMax）同时写 api_protocol=adaptive
+// 和 api_base_urls：Chat / Responses 用带 /v1 的基址，Messages 用根域，
+// 避免同一条 base_url 既要满足 {base}/chat/completions 又要满足 {base}/v1/messages。
+type upstreamSyncEndpointPlan struct {
+	BaseURL     string
+	APIProtocol string
+	APIBaseURLs map[string]string
+	Notes       []string
+}
+
+// upstreamSyncEndpointPlanFor 按平台生成应落库的地址。未适配平台返回 false。
+func upstreamSyncEndpointPlanFor(siteURL, platform string) (upstreamSyncEndpointPlan, bool) {
+	profile, ok := upstreamSyncPlatformProfileFor(platform)
+	if !ok {
+		return upstreamSyncEndpointPlan{}, false
+	}
+	root := upstreamSyncSiteRoot(siteURL)
+	if root == "" {
+		return upstreamSyncEndpointPlan{}, false
+	}
+	plan := upstreamSyncEndpointPlan{BaseURL: root + profile.BaseURLSuffix}
+	key := strings.ToLower(strings.TrimSpace(platform))
+	provider := LookupProviderProfile(key)
+	if provider != nil {
+		endpoints := provider.Endpoints(provider.DefaultMode)
+		urls := map[string]string{}
+		chat := root + "/v1"
+		if _, exists := endpoints.BaseURLs[APIProtocolChatCompletions]; exists {
+			urls[APIProtocolChatCompletions] = chat
+			plan.BaseURL = chat
+		}
+		if _, exists := endpoints.BaseURLs[APIProtocolResponses]; exists {
+			urls[APIProtocolResponses] = chat
+		}
+		if _, exists := endpoints.BaseURLs[APIProtocolAnthropic]; exists {
+			// 这些供应商的 Messages 拼接是朴素的 {base}/v1/messages，基址必须是根域。
+			urls[APIProtocolAnthropic] = root
+		}
+		if len(urls) > 0 {
+			plan.APIProtocol = APIProtocolAdaptive
+			plan.APIBaseURLs = urls
+		}
+	}
+	plan.Notes = upstreamSyncEndpointNotes(key, root, plan)
+	return plan, true
+}
+
+func upstreamSyncEndpointNotes(platform, root string, plan upstreamSyncEndpointPlan) []string {
+	switch platform {
+	case PlatformAnthropic:
+		return []string{"Anthropic 账号地址写入站点根域，转发时再拼 /v1/messages"}
+	case PlatformGemini:
+		return []string{"Gemini 账号地址写入站点根域，转发时再拼 /v1beta/models/{model}:generateContent"}
+	case PlatformGrok:
+		return []string{"Grok 账号地址写入 " + plan.BaseURL + "（chat / images / videos 都接在这个 /v1 后面）"}
+	}
+	if plan.APIProtocol == APIProtocolAdaptive {
+		note := "Chat Completions 地址写入 " + plan.BaseURL
+		if anth := plan.APIBaseURLs[APIProtocolAnthropic]; anth != "" {
+			note += "；Messages 地址写入 " + anth + "（再拼 /v1/messages）"
+		}
+		if resp := plan.APIBaseURLs[APIProtocolResponses]; resp != "" {
+			note += "；Responses 与 Chat 共用带 /v1 的基址"
+		}
+		return []string{note}
+	}
+	if strings.HasSuffix(plan.BaseURL, "/v1") {
+		return []string{"OpenAI 兼容地址写入 " + plan.BaseURL + "（chat/completions、images、responses 都从这里接）"}
+	}
+	return []string{"账号地址写入 " + plan.BaseURL}
+}
+
+// applyUpstreamSyncEndpoint 把平台对应的地址写进凭据，返回给管理员看的说明。
+//
+// 不改 api_key 等敏感字段。未适配平台返回 false，调用方不得落库。
+func applyUpstreamSyncEndpoint(creds map[string]any, siteURL, platform string) (map[string]any, []string, bool) {
+	plan, ok := upstreamSyncEndpointPlanFor(siteURL, platform)
+	if !ok {
+		return creds, nil, false
+	}
+	if creds == nil {
+		creds = map[string]any{}
+	}
+	creds["base_url"] = plan.BaseURL
+	if plan.APIProtocol != "" {
+		creds["api_protocol"] = plan.APIProtocol
+		urls := make(map[string]any, len(plan.APIBaseURLs))
+		for k, v := range plan.APIBaseURLs {
+			urls[k] = v
+		}
+		creds["api_base_urls"] = urls
+	}
+	return creds, plan.Notes, true
+}
+
+// upstreamSyncCredentialsWithEndpoint 复制已有非敏感凭据，并盖上正确的平台地址。
+//
+// 更新账号时必须带回 model_mapping、header_overrides 这些非敏感字段：
+// 仓储合并时没出现在入参里的非敏感键会被丢掉。api_key 留空，由合并逻辑保留原值。
+func upstreamSyncCredentialsWithEndpoint(existing map[string]any, siteURL, platform string) (map[string]any, bool) {
+	plan, ok := upstreamSyncEndpointPlanFor(siteURL, platform)
+	if !ok {
+		return nil, false
+	}
+	out := make(map[string]any, len(existing)+3)
+	for k, v := range existing {
+		if IsSensitiveCredentialKey(k) {
+			continue
+		}
+		out[k] = v
+	}
+	out["base_url"] = plan.BaseURL
+	if plan.APIProtocol != "" {
+		out["api_protocol"] = plan.APIProtocol
+		urls := make(map[string]any, len(plan.APIBaseURLs))
+		for k, v := range plan.APIBaseURLs {
+			urls[k] = v
+		}
+		out["api_base_urls"] = urls
+	}
+	return out, true
+}
+
+// upstreamSyncEndpointDrift 判断已落库的地址是否和当前平台规则不一致。
+func upstreamSyncEndpointDrift(creds map[string]any, siteURL, platform string) bool {
+	plan, ok := upstreamSyncEndpointPlanFor(siteURL, platform)
+	if !ok {
+		return false
+	}
+	got := strings.TrimRight(strings.TrimSpace(credentialString(creds, "base_url")), "/")
+	if !strings.EqualFold(got, strings.TrimRight(plan.BaseURL, "/")) {
+		return true
+	}
+	if plan.APIProtocol == "" {
+		return false
+	}
+	if credentialString(creds, "api_protocol") != plan.APIProtocol {
+		return true
+	}
+	return !upstreamSyncAPIBaseURLsEqual(creds["api_base_urls"], plan.APIBaseURLs)
+}
+
+func credentialString(creds map[string]any, key string) string {
+	if creds == nil {
+		return ""
+	}
+	v, ok := creds[key]
+	if !ok || v == nil {
+		return ""
+	}
+	switch typed := v.(type) {
+	case string:
+		return strings.TrimSpace(typed)
+	default:
+		return strings.TrimSpace(fmt.Sprint(typed))
+	}
+}
+
+func upstreamSyncAPIBaseURLsEqual(stored any, want map[string]string) bool {
+	got, ok := stored.(map[string]any)
+	if !ok || len(got) != len(want) {
+		return false
+	}
+	for k, v := range want {
+		raw, exists := got[k]
+		if !exists {
+			return false
+		}
+		if !strings.EqualFold(strings.TrimRight(strings.TrimSpace(fmt.Sprint(raw)), "/"), strings.TrimRight(v, "/")) {
+			return false
+		}
+	}
+	return true
+}
+
 // upstreamSyncAccountBaseURL 返回写入账号凭据的 base_url，按平台适配表拼接。
 //
 // 未适配的平台返回空串：调用方必须拒绝创建账号，而不是拿空 base_url 落库。
 func upstreamSyncAccountBaseURL(baseURL, platform string) string {
-	profile, ok := upstreamSyncPlatformProfileFor(platform)
+	plan, ok := upstreamSyncEndpointPlanFor(baseURL, platform)
 	if !ok {
 		return ""
 	}
-	root := strings.TrimRight(strings.TrimSpace(baseURL), "/")
-	if root == "" {
-		return ""
-	}
-	// 配置里可能已经带了协议后缀，先剥掉再按平台追加，避免拼出 /v1/v1。
-	for _, suffix := range []string{"/v1beta", "/v1"} {
-		root = strings.TrimSuffix(root, suffix)
-	}
-	return root + profile.BaseURLSuffix
+	return plan.BaseURL
 }
 
 // upstreamSyncAccountUserAgent 返回转发到上游时使用的 User-Agent。
