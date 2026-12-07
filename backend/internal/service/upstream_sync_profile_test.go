@@ -171,3 +171,43 @@ func TestSaveUpstreamAcceptsAPIKeyWithoutPassword(t *testing.T) {
 	require.Len(t, saved, 1)
 	require.Equal(t, view.ID, saved[0].ID)
 }
+
+func TestSaveUpstreamKeepsSyncModeWhenOmitted(t *testing.T) {
+	settings := &upstreamSyncMemSettings{values: map[string]string{}}
+	svc := &UpstreamSyncService{settings: settings, encryptor: upstreamSyncPlainEncryptor{}}
+	markup := 1.5
+	auto := true
+	created, err := svc.SaveUpstream(context.Background(), &UpstreamSyncConfigInput{
+		Name:      "Relay A",
+		Prefix:    "RA",
+		BaseURL:   "https://relay.example.com",
+		APIKeys:   []string{"sk-example"},
+		Markup:    &markup,
+		SyncMode:  UpstreamSyncModeDaily,
+		AutoApply: &auto,
+	})
+	require.NoError(t, err)
+
+	view, err := svc.SaveUpstream(context.Background(), &UpstreamSyncConfigInput{
+		ID:      created.ID,
+		Name:    "Relay A",
+		Prefix:  "RA",
+		BaseURL: "https://relay.example.com",
+		APIKeys: []string{"sk-example"},
+		Markup:  &markup,
+	})
+	require.NoError(t, err)
+	require.Equal(t, UpstreamSyncModeDaily, view.SyncMode)
+	require.True(t, view.AutoApply)
+
+	manual, err := svc.SaveUpstream(context.Background(), &UpstreamSyncConfigInput{
+		ID:       created.ID,
+		Name:     "Relay A",
+		Prefix:   "RA",
+		BaseURL:  "https://relay.example.com",
+		Markup:   &markup,
+		SyncMode: UpstreamSyncModeManual,
+	})
+	require.NoError(t, err)
+	require.Equal(t, UpstreamSyncModeManual, manual.SyncMode)
+}

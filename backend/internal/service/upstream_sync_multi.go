@@ -414,7 +414,14 @@ func (s *UpstreamSyncService) SaveUpstream(ctx context.Context, input *UpstreamS
 			cfg.Name = cfg.ID
 		}
 	}
-	cfg.SyncMode = normalizeUpstreamSyncMode(input.SyncMode)
+	// 部分保存若没带 sync_mode，保留原来的 daily / hourly，避免把定时同步静默改回手动。
+	if strings.TrimSpace(input.SyncMode) == "" {
+		if strings.TrimSpace(cfg.SyncMode) == "" {
+			cfg.SyncMode = UpstreamSyncModeManual
+		}
+	} else {
+		cfg.SyncMode = normalizeUpstreamSyncMode(input.SyncMode)
+	}
 	if input.AutoApply != nil {
 		cfg.AutoApply = *input.AutoApply
 	}
