@@ -2,9 +2,14 @@
   <AppLayout>
     <div class="space-y-6">
       <!-- 页面标题 -->
-      <div>
-        <h1 class="text-xl font-semibold text-gray-900 dark:text-white">{{ t('admin.upstreamSync.title') }}</h1>
-        <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">{{ t('admin.upstreamSync.description') }}</p>
+      <div class="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 class="text-xl font-semibold text-gray-900 dark:text-white">{{ t('admin.upstreamSync.title') }}</h1>
+          <p class="mt-1 max-w-3xl text-sm text-gray-500 dark:text-gray-400">{{ t('admin.upstreamSync.description') }}</p>
+        </div>
+        <button type="button" class="btn btn-primary" @click="openOnboard">
+          {{ t('admin.upstreamSync.onboard.open') }}
+        </button>
       </div>
 
       <!-- 上游配置 -->
@@ -21,7 +26,7 @@
               @change="onSelectUpstream"
             >
               <option v-for="u in upstreams" :key="u.id" :value="u.id">
-                [{{ u.prefix }}] {{ u.name || u.base_url }}
+                [{{ u.prefix }}] {{ u.admin_label || u.name || u.base_url }}
               </option>
             </select>
             <button class="btn btn-secondary" @click="startNewUpstream">
@@ -42,7 +47,10 @@
             <label class="mb-1 block text-sm text-gray-600 dark:text-gray-300">
               {{ t('admin.upstreamSync.config.baseUrl') }}
             </label>
-            <input v-model="configForm.base_url" class="input w-full" placeholder="https://example.com" />
+            <input v-model="configForm.base_url" class="input w-full" placeholder="https://" autocomplete="off" />
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.upstreamSync.config.baseUrlHint') }}
+            </p>
           </div>
           <div>
             <label class="mb-1 block text-sm text-gray-600 dark:text-gray-300">
@@ -92,6 +100,41 @@
               {{ recalculating ? t('admin.upstreamSync.config.recalculating') : t('admin.upstreamSync.config.recalculate') }}
             </button>
           </div>
+          <div>
+            <label class="mb-1 block text-sm text-gray-600 dark:text-gray-300">
+              {{ t('admin.upstreamSync.config.adminLabel') }}
+            </label>
+            <input v-model="configForm.admin_label" class="input w-full" />
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.upstreamSync.config.adminLabelHint') }}
+            </p>
+          </div>
+          <div>
+            <label class="mb-1 block text-sm text-gray-600 dark:text-gray-300">
+              {{ t('admin.upstreamSync.config.syncMode') }}
+            </label>
+            <select v-model="configForm.sync_mode" class="input w-full">
+              <option value="manual">{{ t('admin.upstreamSync.config.syncManual') }}</option>
+              <option value="daily">{{ t('admin.upstreamSync.config.syncDaily') }}</option>
+              <option value="hourly">{{ t('admin.upstreamSync.config.syncHourly') }}</option>
+            </select>
+          </div>
+          <div class="md:col-span-2">
+            <label class="mb-1 block text-sm text-gray-600 dark:text-gray-300">
+              {{ t('admin.upstreamSync.config.apiKeys') }}
+              <span v-if="currentUpstream?.api_key_count" class="text-xs text-gray-400">
+                （{{ t('admin.upstreamSync.config.apiKeysKept', { count: currentUpstream.api_key_count }) }}）
+              </span>
+            </label>
+            <textarea v-model="configForm.api_keys" class="input min-h-[6rem] w-full" autocomplete="off" />
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.upstreamSync.config.apiKeysHint') }}
+            </p>
+          </div>
+          <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300 md:col-span-2">
+            <input v-model="configForm.auto_apply" type="checkbox" />
+            {{ t('admin.upstreamSync.config.autoApply') }}
+          </label>
         </div>
         <div class="mt-4 flex flex-wrap items-center gap-2">
           <button class="btn btn-primary" :disabled="savingConfig" @click="handleSaveUpstream">
@@ -111,6 +154,18 @@
             </template>
           </span>
         </div>
+        <p
+          v-if="currentUpstream?.pricing_source === 'placeholder'"
+          class="mt-3 text-sm text-amber-700 dark:text-amber-300"
+        >
+          {{ t('admin.upstreamSync.onboard.pricingPending') }}
+        </p>
+        <p
+          v-else-if="currentUpstream && currentUpstream.plaza_enabled === false"
+          class="mt-3 text-sm text-gray-600 dark:text-gray-300"
+        >
+          {{ t('admin.upstreamSync.onboard.plazaOff') }}
+        </p>
       </section>
 
       <section class="card p-5">
@@ -571,14 +626,18 @@
         </div>
       </template>
     </BaseDialog>
+
+    <UpstreamOnboardDialog :show="showOnboard" @close="closeOnboard" @connected="handleOnboarded" />
   </AppLayout>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import UpstreamOnboardDialog from '@/components/admin/UpstreamOnboardDialog.vue'
 import { useAppStore } from '@/stores/app'
 import upstreamSyncAPI, {
   type UpstreamSyncApplyResult,
@@ -592,8 +651,28 @@ import { mappedGroupShowsPrefixBadge } from '@/views/admin/upstreamSyncDisplay'
 
 const { t } = useI18n()
 const appStore = useAppStore()
+const route = useRoute()
+const router = useRouter()
 
 type Scope = 'all' | 'groups' | 'accounts' | 'models' | 'pricing' | 'plaza'
+type SyncMode = 'manual' | 'daily' | 'hourly'
+
+function asSyncMode(value: string | undefined): SyncMode {
+  if (value === 'daily' || value === 'hourly') return value
+  return 'manual'
+}
+
+function listedAPIKeys(raw: string): string[] {
+  return raw
+    .split(/\r?\n/)
+    .map((item) => item.trim())
+    .filter(Boolean)
+}
+
+function onboardQueryOpen(value: unknown): boolean {
+  const flag = Array.isArray(value) ? value[0] : value
+  return flag === '1' || flag === 'true'
+}
 
 interface GroupDecisionState {
   selected: boolean
@@ -618,12 +697,17 @@ const currentUpstream = computed(() => upstreams.value.find((u) => u.id === sele
 const configForm = reactive({
   id: '',
   name: '',
+  admin_label: '',
   prefix: '',
   base_url: '',
   email: '',
   password: '',
-  markup: 1.5
+  api_keys: '',
+  markup: 1.5,
+  sync_mode: 'manual' as SyncMode,
+  auto_apply: false
 })
+const showOnboard = ref(false)
 const savingConfig = ref(false)
 const recalculating = ref(false)
 const backfilling = ref(false)
@@ -737,11 +821,15 @@ function fillConfigForm() {
   const current = currentUpstream.value
   configForm.id = current?.id ?? ''
   configForm.name = current?.name ?? ''
+  configForm.admin_label = current?.admin_label ?? ''
   configForm.prefix = current?.prefix ?? ''
   configForm.base_url = current?.base_url ?? ''
   configForm.email = current?.email ?? ''
   configForm.markup = current?.markup ?? 1.5
   configForm.password = ''
+  configForm.api_keys = ''
+  configForm.sync_mode = asSyncMode(current?.sync_mode)
+  configForm.auto_apply = current?.auto_apply ?? false
 }
 
 async function loadLinks() {
@@ -780,29 +868,57 @@ function startNewUpstream() {
   selectedUpstreamId.value = ''
   configForm.id = ''
   configForm.name = ''
+  configForm.admin_label = ''
   configForm.prefix = ''
   configForm.base_url = ''
   configForm.email = ''
   configForm.markup = 1.5
   configForm.password = ''
+  configForm.api_keys = ''
+  configForm.sync_mode = 'manual'
+  configForm.auto_apply = false
   plan.value = null
   applyResult.value = null
   testResult.value = null
 }
 
+function openOnboard() {
+  showOnboard.value = true
+}
+
+function closeOnboard() {
+  showOnboard.value = false
+  if (route.query.onboard == null) return
+  const query = { ...route.query }
+  delete query.onboard
+  void router.replace({ path: route.path, query })
+}
+
+async function handleOnboarded(upstreamId: string) {
+  if (upstreamId) selectedUpstreamId.value = upstreamId
+  await loadUpstreams()
+  await loadLinks()
+}
+
 async function handleSaveUpstream() {
   savingConfig.value = true
   try {
+    const apiKeys = listedAPIKeys(configForm.api_keys)
     const data = await upstreamSyncAPI.saveUpstream({
       id: configForm.id || undefined,
       name: configForm.name || undefined,
+      admin_label: configForm.admin_label,
       prefix: configForm.prefix,
       base_url: configForm.base_url,
       email: configForm.email,
       password: configForm.password || undefined,
-      markup: configForm.markup
+      ...(apiKeys.length ? { api_keys: apiKeys } : {}),
+      markup: configForm.markup,
+      sync_mode: configForm.sync_mode,
+      auto_apply: configForm.auto_apply
     })
     configForm.password = ''
+    configForm.api_keys = ''
     selectedUpstreamId.value = data.id
     await loadUpstreams()
     appStore.showSuccess(t('admin.upstreamSync.config.saved'))
@@ -1078,6 +1194,14 @@ async function applyScope(scope: Scope) {
     applying.value = false
   }
 }
+
+watch(
+  () => route.query.onboard,
+  (value) => {
+    if (onboardQueryOpen(value)) showOnboard.value = true
+  },
+  { immediate: true }
+)
 
 onMounted(() => {
   void loadUpstreams().then(() => loadLinks())

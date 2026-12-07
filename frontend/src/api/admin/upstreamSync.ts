@@ -11,9 +11,12 @@ export interface UpstreamSyncConfigView {
   id: string
   name: string
   prefix: string
+  admin_label?: string
   base_url: string
   email: string
   has_password: boolean
+  has_api_key?: boolean
+  api_key_count?: number
   markup: number
   updated_at: string
   sync_mode?: string
@@ -32,10 +35,14 @@ export interface UpstreamSyncConfigInput {
   id?: string
   name?: string
   prefix: string
+  admin_label?: string
   base_url: string
   email: string
   password?: string
+  api_keys?: string[]
   markup?: number
+  sync_mode?: 'manual' | 'daily' | 'hourly'
+  auto_apply?: boolean
 }
 
 export interface UpstreamSyncUser {

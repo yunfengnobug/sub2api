@@ -215,7 +215,7 @@ export default {
     promptAudit: 'Prompt Audit',
     auditLogs: 'Audit Logs',
     easyUpstream: 'Easy Upstream Setup',
-    upstreamSync: 'Upstream Sync',
+    upstreamSync: 'Upstream',
   },
 
   // Auth

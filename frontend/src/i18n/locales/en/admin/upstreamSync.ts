@@ -1,11 +1,13 @@
 export default {
   upstreamSync: {
-    title: 'Upstream Sync',
+    title: 'Upstream',
     description:
-      'Sync groups, accounts, models, pricing and the model plaza from an upstream site. Customer-facing text is only written after manual confirmation.',
+      'Connect an upstream here, then keep its groups, accounts, models, and prices in sync. Names shown to customers use the prefix only, and do not include the site address, cost, or markup formula. Later changes to customer-facing copy are written only after you confirm them.',
     config: {
       title: 'Upstream Site',
       baseUrl: 'Upstream base URL',
+      baseUrlHint:
+        'Enter the site root. Each platform’s API path is added automatically, and customer-facing group names do not include this address.',
       email: 'Upstream login email',
       password: 'Upstream password',
       passwordKept: 'saved, leave empty to keep',
@@ -18,7 +20,20 @@ export default {
       prefixHint:
         '2-12 letters, digits, underscores or hyphens. New group names are prefixed with [prefix] so multiple upstreams stay distinguishable.',
       name: 'Upstream name',
-      nameHint: 'Leave empty to use the upstream domain',
+      nameHint:
+        'Shown only in the admin upstream list. If empty, the admin note is used, then the site address. It is not written into customer-facing group names.',
+      adminLabel: 'Admin note',
+      adminLabelHint:
+        'Shown only in the admin console, so you can tell upstreams apart. It is not part of the name or description customers see.',
+      syncMode: 'Sync schedule',
+      syncManual: 'Manual only',
+      syncDaily: 'Daily',
+      syncHourly: 'Hourly',
+      autoApply: 'On the schedule, apply safe price, model, and key changes automatically',
+      apiKeys: 'API keys',
+      apiKeysHint:
+        'One key per line. When the model plaza is off, these keys are used to discover models and groups. Leave this empty to keep the saved keys; a new list replaces them. Keys are never shown to customers.',
+      apiKeysKept: '{count} saved, leave empty to keep them',
       addUpstream: 'Add upstream',
       deleteUpstream: 'Delete this upstream',
       deleted: 'Upstream deleted',
@@ -40,6 +55,44 @@ export default {
       noLinks: 'This upstream has no mapped groups yet.',
       missingPrefix: 'missing prefix',
       statusLine: 'Last sync {last}, next {next}. {safe} safe changes, {manual} waiting for confirmation.'
+    },
+    onboard: {
+      open: 'Connect upstream',
+      title: 'Connect upstream',
+      description:
+        'Enter the site address and either a login or API keys. The system discovers groups, models, and prices; after you confirm, it creates the prefixed groups and records them for sync.',
+      apiKeysHint:
+        'One key per line. When the model plaza is off, these keys discover models, and they can be used together with a login. Keys are stored and never shown to customers.',
+      prefixPlaceholder: 'Leave empty to assign UP1, UP2, and so on',
+      prefixHint: 'Appears at the start of customer-facing group names, for example [UP1] DeepSeek lane. Do not enter a domain.',
+      adminLabelPlaceholder: 'Admins only; never shown to customers',
+      discover: 'Discover groups and models',
+      discovering: 'Discovering…',
+      confirm: 'Confirm and create',
+      confirming: 'Creating…',
+      smoke: 'Check connectivity of new accounts after creation',
+      resultTitle: 'Discovery',
+      createdTitle: 'Creation result',
+      groupColumn: 'Group name',
+      actionColumn: 'Action',
+      modelsColumn: 'Models',
+      rateColumn: 'Target rate',
+      summary: 'Prefix [{prefix}], markup {markup}. {groups} groups, {models} models, {keys} keys.',
+      plazaOn: 'The model plaza is enabled.',
+      plazaOff: 'The model plaza is off, so models were discovered from keys and groups.',
+      pricingPending: 'Prices are pending review. Confirming will not write empty prices onto channels.',
+      pricingChannels: 'Prices come from the list prices on usable channels.',
+      pricingPlaza: 'Prices come from the model plaza list prices.',
+      unnamed: 'Unnamed group',
+      actionUnmapped: 'Create',
+      actionUpdate: 'Update',
+      actionUnchanged: 'Keep and check models',
+      actionUnsupported: 'Skip (platform not supported)',
+      actionDisable: 'Needs a person to confirm disabling',
+      discoverFailed: 'Discovery failed. If the site address was already saved, close this window and retry from this page.',
+      confirmFailed: 'Creation failed. Review the message above and try again.',
+      groupLine: 'Group: {message}',
+      accountLine: 'Account: {message}'
     },
     actions: {
       title: 'Sync Actions',
