@@ -167,6 +167,17 @@ func (c *upstreamSyncClient) fetchPlaza(ctx context.Context, token string) (*ups
 	return &data, nil
 }
 
+// upstreamSyncPlazaDisabled 判断错误是不是「广场没开」，而不是网络或鉴权故障。
+func upstreamSyncPlazaDisabled(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "http 404") ||
+		strings.Contains(msg, "not enabled") ||
+		strings.Contains(msg, "model plaza")
+}
+
 // 平台相关的 base_url / User-Agent 规则见 upstream_sync_platform.go。
 
 // upstreamSyncHost 从配置的上游地址里取出主机名，用于文案泄露检测。

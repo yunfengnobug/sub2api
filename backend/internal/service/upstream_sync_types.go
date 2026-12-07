@@ -221,6 +221,9 @@ type UpstreamSyncPlazaModel struct {
 	Name     string               `json:"name"`
 	Platform string               `json:"platform"`
 	Pricing  *ChannelModelPricing `json:"pricing"`
+	// PricingStatus 说明价格从哪来：plaza / channels / placeholder。
+	// placeholder 表示广场和可用渠道都没有基准价，模型先列出来，等人工补价后再写入渠道。
+	PricingStatus string `json:"pricing_status,omitempty"`
 }
 
 // UpstreamSyncPlazaGroup 上游模型广场里的分组条目。
@@ -357,9 +360,11 @@ type UpstreamSyncUpstreamInfo struct {
 	Prefix     string           `json:"prefix"`
 	BaseURL    string           `json:"base_url"`
 	User       UpstreamSyncUser `json:"user"`
-	KeyCount   int              `json:"key_count"`
-	GroupCount int              `json:"group_count"`
-	ModelCount int              `json:"model_count"`
+	KeyCount      int              `json:"key_count"`
+	GroupCount    int              `json:"group_count"`
+	ModelCount    int              `json:"model_count"`
+	PlazaEnabled  bool             `json:"plaza_enabled"`
+	PricingSource string           `json:"pricing_source,omitempty"`
 }
 
 // UpstreamSyncLocalGroupRef 本地分组引用（删除分组时选择迁移目标用）。

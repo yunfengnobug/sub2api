@@ -156,11 +156,13 @@ type upstreamSyncBundle struct {
 }
 
 type upstreamSyncUpstream struct {
-	BaseURL string
-	User    UpstreamSyncUser
-	Keys    []UpstreamSyncKey
-	Bundles []*upstreamSyncBundle
-	byID    map[int64]*upstreamSyncBundle
+	BaseURL       string
+	User          UpstreamSyncUser
+	Keys          []UpstreamSyncKey
+	Bundles       []*upstreamSyncBundle
+	byID          map[int64]*upstreamSyncBundle
+	PlazaEnabled  bool
+	PricingSource string
 }
 
 type upstreamSyncLocal struct {
@@ -178,85 +180,29 @@ type upstreamSyncLocal struct {
 }
 
 func (s *UpstreamSyncService) fetchUpstream(ctx context.Context, cfg *UpstreamSyncConfig) (*upstreamSyncUpstream, error) {
-	if strings.TrimSpace(cfg.BaseURL) == "" || strings.TrimSpace(cfg.Email) == "" {
-		return nil, infraerrors.BadRequest("UPSTREAM_SYNC_NOT_CONFIGURED", "请先在上游同步页面填写上游地址与账号")
+	if strings.TrimSpace(cfg.BaseURL) == "" {
+		return nil, infraerrors.BadRequest("UPSTREAM_SYNC_NOT_CONFIGURED", "请先填写上游站点地址")
 	}
-	password, err := s.decryptPassword(cfg)
-	if err != nil {
-		return nil, err
+	if strings.TrimSpace(cfg.Email) == "" && len(cfg.APIKeys) == 0 {
+		return nil, infraerrors.BadRequest("UPSTREAM_SYNC_NOT_CONFIGURED", "请先填写上游登录账号，或至少一把 API Key")
 	}
 
 	client := newUpstreamSyncClient(cfg.BaseURL)
-	token, user, err := client.login(ctx, cfg.Email, password)
+	up, err := s.discoverUpstream(ctx, client, cfg)
 	if err != nil {
+		s.rememberUpstreamStatus(ctx, cfg.ID, &UpstreamSyncUpstreamStatus{
+			AuthOK:    boolPtr(false),
+			LastError: err.Error(),
+			UpdatedAt: time.Now(),
+		})
 		return nil, err
 	}
-	keys, err := client.listKeys(ctx, token)
-	if err != nil {
-		return nil, err
-	}
-	plaza, err := client.fetchPlaza(ctx, token)
-	if err != nil {
-		return nil, err
-	}
-
-	up := &upstreamSyncUpstream{
-		BaseURL: cfg.BaseURL,
-		User:    *user,
-		Keys:    keys,
-		byID:    map[int64]*upstreamSyncBundle{},
-	}
-
-	plazaByID := make(map[int64]UpstreamSyncPlazaGroup, len(plaza.Groups))
-	for _, g := range plaza.Groups {
-		plazaByID[g.ID] = g
-	}
-
-	// 只同步「我们持有 key 的上游分组」：广场上其余分组我们无权使用。
-	for _, k := range keys {
-		groupID := k.GroupID
-		if k.Group != nil && k.Group.ID > 0 {
-			groupID = k.Group.ID
-		}
-		if groupID <= 0 {
-			continue
-		}
-		bundle := up.byID[groupID]
-		if bundle == nil {
-			group := UpstreamSyncGroup{ID: groupID}
-			if k.Group != nil {
-				group = *k.Group
-				group.ID = groupID
-			}
-			if pg, ok := plazaByID[groupID]; ok {
-				if group.Name == "" {
-					group.Name = pg.Name
-				}
-				if group.Description == "" {
-					group.Description = pg.Description
-				}
-				if group.Platform == "" {
-					group.Platform = pg.Platform
-				}
-				if group.RateMultiplier == 0 {
-					group.RateMultiplier = pg.RateMultiplier
-				}
-				if group.SubscriptionType == "" {
-					group.SubscriptionType = pg.SubscriptionType
-				}
-				group.LongContextPricingEnabled = pg.LongContextPricingEnabled
-				bundle = &upstreamSyncBundle{Group: group, Models: pg.Models}
-			} else {
-				bundle = &upstreamSyncBundle{Group: group}
-			}
-			up.byID[groupID] = bundle
-			up.Bundles = append(up.Bundles, bundle)
-		}
-		bundle.Keys = append(bundle.Keys, k)
-	}
-
-	sort.SliceStable(up.Bundles, func(i, j int) bool {
-		return up.Bundles[i].Group.ID < up.Bundles[j].Group.ID
+	s.rememberUpstreamStatus(ctx, cfg.ID, &UpstreamSyncUpstreamStatus{
+		PlazaEnabled:             boolPtr(up.PlazaEnabled),
+		AvailableChannelsEnabled: boolPtr(up.PricingSource == upstreamSyncPricingChannels),
+		AuthOK:                   boolPtr(true),
+		PricingSource:            up.PricingSource,
+		UpdatedAt:                time.Now(),
 	})
 	return up, nil
 }
@@ -369,13 +315,15 @@ func (s *UpstreamSyncService) Preview(ctx context.Context, upstreamID string) (*
 		Prefix:      cfg.Prefix,
 		Markup:      cfg.Markup,
 		Upstream: UpstreamSyncUpstreamInfo{
-			ID:         cfg.ID,
-			Name:       cfg.Name,
-			Prefix:     cfg.Prefix,
-			BaseURL:    up.BaseURL,
-			User:       up.User,
-			KeyCount:   len(up.Keys),
-			GroupCount: len(up.Bundles),
+			ID:            cfg.ID,
+			Name:          cfg.Name,
+			Prefix:        cfg.Prefix,
+			BaseURL:       up.BaseURL,
+			User:          up.User,
+			KeyCount:      len(up.Keys),
+			GroupCount:    len(up.Bundles),
+			PlazaEnabled:  up.PlazaEnabled,
+			PricingSource: up.PricingSource,
 		},
 	}
 
@@ -455,6 +403,9 @@ func (s *UpstreamSyncService) Preview(ctx context.Context, upstreamID string) (*
 	plan.Plaza = buildPlazaPreview(plan, local)
 	plan.LocalGroups = buildLocalGroupRefs(local)
 	plan.Warnings = collectPlanWarnings(plan, up, local, cfg)
+	if up.PricingSource == upstreamSyncPricingPlaceholder {
+		plan.Warnings = append(plan.Warnings, "上游未开启模型广场，也没有可用渠道价。模型已列出，价格标为待核价，补价前不会写入渠道")
+	}
 	return plan, nil
 }
 
