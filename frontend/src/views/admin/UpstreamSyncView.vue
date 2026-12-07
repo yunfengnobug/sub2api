@@ -358,6 +358,9 @@
             <button class="btn btn-secondary" :disabled="loadingPlan" @click="loadPlan">
               {{ loadingPlan ? t('common.loading') : t('admin.upstreamSync.actions.preview') }}
             </button>
+            <button class="btn btn-primary" :disabled="applying" @click="handleApplySafe">
+              {{ applying ? t('admin.upstreamSync.actions.applyingSafe') : t('admin.upstreamSync.actions.applySafe') }}
+            </button>
             <button class="btn btn-secondary" :disabled="applying" @click="runSync('groups')">
               {{ t('admin.upstreamSync.actions.syncGroups') }}
             </button>
@@ -373,10 +376,7 @@
             <button class="btn btn-secondary" :disabled="applying" @click="runSync('plaza')">
               {{ t('admin.upstreamSync.actions.refreshPlaza') }}
             </button>
-            <button class="btn btn-secondary" :disabled="applying" @click="handleApplySafe">
-              {{ applying ? t('admin.upstreamSync.actions.applyingSafe') : t('admin.upstreamSync.actions.applySafe') }}
-            </button>
-            <button class="btn btn-primary" :disabled="applying" @click="runSync('all')">
+            <button class="btn btn-secondary" :disabled="applying" @click="runSync('all')">
               {{ applying ? t('admin.upstreamSync.actions.applying') : t('admin.upstreamSync.actions.syncAll') }}
             </button>
           </div>
@@ -539,13 +539,34 @@
               </p>
             </div>
 
-            <!-- 变更明细 -->
-            <ul v-if="item.changes.length" class="mt-3 space-y-1 text-sm text-gray-600 dark:text-gray-300">
-              <li v-for="(c, idx) in item.changes" :key="idx">
-                <code class="text-xs">{{ c.field }}</code>: {{ formatValue(c.from) }} →
-                <strong>{{ formatValue(c.to) }}</strong>
-              </li>
-            </ul>
+            <!-- 变更明细：定价和文案分开显示 -->
+            <div v-if="splitChanges(item.changes).price.length" class="mt-3 rounded-lg border border-sky-200 bg-sky-50/70 p-2 dark:border-sky-800 dark:bg-sky-950/30">
+              <p class="text-xs font-medium text-sky-800 dark:text-sky-200">{{ t('admin.upstreamSync.groups.priceChanges') }}</p>
+              <ul class="mt-1 space-y-1 text-sm text-gray-700 dark:text-gray-200">
+                <li v-for="(c, idx) in splitChanges(item.changes).price" :key="'price-' + idx">
+                  <code class="text-xs">{{ c.field }}</code>: {{ formatValue(c.from) }} →
+                  <strong>{{ formatValue(c.to) }}</strong>
+                </li>
+              </ul>
+            </div>
+            <div v-if="textChangeRows(item).length" class="mt-3 rounded-lg border border-amber-200 bg-amber-50/80 p-2 dark:border-amber-800 dark:bg-amber-950/30">
+              <p class="text-xs font-medium text-amber-800 dark:text-amber-200">{{ t('admin.upstreamSync.groups.textChanges') }}</p>
+              <ul class="mt-1 space-y-1 text-sm text-gray-700 dark:text-gray-200">
+                <li v-for="(c, idx) in textChangeRows(item)" :key="'text-' + idx">
+                  <code class="text-xs">{{ c.field }}</code>: {{ formatValue(c.from) }} →
+                  <strong>{{ formatValue(c.to) }}</strong>
+                </li>
+              </ul>
+            </div>
+            <div v-if="splitChanges(item.changes).other.length" class="mt-3 rounded-lg border border-gray-200 p-2 dark:border-dark-500">
+              <p class="text-xs font-medium text-gray-600 dark:text-gray-300">{{ t('admin.upstreamSync.groups.otherChanges') }}</p>
+              <ul class="mt-1 space-y-1 text-sm text-gray-600 dark:text-gray-300">
+                <li v-for="(c, idx) in splitChanges(item.changes).other" :key="'other-' + idx">
+                  <code class="text-xs">{{ c.field }}</code>: {{ formatValue(c.from) }} →
+                  <strong>{{ formatValue(c.to) }}</strong>
+                </li>
+              </ul>
+            </div>
 
             <ul v-if="item.warnings?.length" class="mt-2 space-y-1 text-sm text-amber-600 dark:text-amber-400">
               <li v-for="(w, i) in item.warnings" :key="i">⚠ {{ w }}</li>
@@ -650,12 +671,15 @@
                 {{ item.changed_models }} {{ t('admin.upstreamSync.pricing.changedModels') }}
               </span>
             </div>
-            <ul v-if="item.changes.length" class="mt-2 max-h-60 space-y-1 overflow-auto text-sm text-gray-600 dark:text-gray-300">
-              <li v-for="(c, idx) in item.changes" :key="idx">
-                <code class="text-xs">{{ c.field }}</code>: {{ formatValue(c.from) }} →
-                <strong>{{ formatValue(c.to) }}</strong>
-              </li>
-            </ul>
+            <div v-if="item.changes.length" class="mt-2 max-h-60 overflow-auto rounded-lg border border-sky-200 bg-sky-50/70 p-2 dark:border-sky-800 dark:bg-sky-950/30">
+              <p class="text-xs font-medium text-sky-800 dark:text-sky-200">{{ t('admin.upstreamSync.groups.priceChanges') }}</p>
+              <ul class="mt-1 space-y-1 text-sm text-gray-700 dark:text-gray-200">
+                <li v-for="(c, idx) in item.changes" :key="idx">
+                  <code class="text-xs">{{ c.field }}</code>: {{ formatValue(c.from) }} →
+                  <strong>{{ formatValue(c.to) }}</strong>
+                </li>
+              </ul>
+            </div>
             <p v-else class="mt-1 text-sm text-gray-500">{{ t('admin.upstreamSync.pricing.noChange') }}</p>
           </div>
         </div>
@@ -961,6 +985,37 @@ function migrationTargets(item: UpstreamSyncGroupItem) {
   return (plan.value?.local_groups || []).filter(
     (g) => g.status === 'active' && g.id !== item.local_group_id
   )
+}
+
+function isPriceField(field: string): boolean {
+  const leaf = field.includes('.') ? field.slice(field.lastIndexOf('.') + 1) : field
+  return leaf.includes('price') || leaf === 'rate_multiplier' || leaf === 'billing_mode' || leaf === 'intervals'
+}
+
+function splitChanges(changes: Array<{ field: string; from?: unknown; to?: unknown }>) {
+  const price: typeof changes = []
+  const other: typeof changes = []
+  for (const change of changes || []) {
+    if (isPriceField(change.field)) price.push(change)
+    else other.push(change)
+  }
+  return { price, other }
+}
+
+function textChangeRows(item: UpstreamSyncGroupItem) {
+  const text = item.text
+  if (!text) return []
+  const rows: Array<{ field: string; from: string; to: string }> = []
+  if ((text.current_name || '') !== (text.suggested_name || '') && (text.needs_confirm || text.suggested_name)) {
+    rows.push({ field: 'name', from: text.current_name, to: text.suggested_name })
+  }
+  if (
+    (text.current_description || '') !== (text.suggested_description || '') &&
+    (text.needs_confirm || text.suggested_description)
+  ) {
+    rows.push({ field: 'description', from: text.current_description, to: text.suggested_description })
+  }
+  return rows
 }
 
 function formatValue(value: unknown): string {

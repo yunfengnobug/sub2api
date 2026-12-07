@@ -140,7 +140,7 @@ export default {
     },
     actions: {
       title: 'Sync Actions',
-      hint: 'Fetch the diff first, then sync what you need. Sync all writes groups, accounts, models and pricing together.',
+      hint: 'Fetch the diff, then use Apply safe changes for everyday updates. Sync all writes groups, accounts, models, and pricing together after the full diff is reviewed.',
       preview: 'Fetch diff',
       syncGroups: 'Sync groups',
       syncAccounts: 'Sync accounts',
@@ -178,6 +178,9 @@ export default {
     },
     groups: {
       needsConfirm: 'Text confirmation required',
+      priceChanges: 'Pricing changes',
+      textChanges: 'Copy changes',
+      otherChanges: 'Other changes',
       rate: 'Rate',
       current: 'current',
       include: 'Include in this sync',

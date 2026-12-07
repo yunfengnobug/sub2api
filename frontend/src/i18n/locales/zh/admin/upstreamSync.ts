@@ -132,7 +132,7 @@ export default {
     },
     actions: {
       title: '同步操作',
-      hint: '先拉取差异，再按需同步；一键同步会同时写入分组、账号、模型与定价。',
+      hint: '日常先拉取差异，再点「应用安全变更」。一键同步会同时写入分组、账号、模型与定价，适合核对完整差异之后使用。',
       preview: '拉取差异',
       syncGroups: '同步分组',
       syncAccounts: '同步账号',
@@ -140,7 +140,7 @@ export default {
       syncPricing: '同步定价',
       refreshPlaza: '刷新广场预览',
       syncAll: '一键同步',
-      applySafe: '只应用安全变更',
+      applySafe: '应用安全变更',
       applyingSafe: '正在应用安全变更...',
       applying: '同步中...',
       plazaRefreshed: '已刷新模型广场预览（广场内容由渠道定价自动生成，无需单独写入）',
@@ -170,6 +170,9 @@ export default {
     },
     groups: {
       needsConfirm: '需确认文案',
+      priceChanges: '定价变更',
+      textChanges: '文案变更',
+      otherChanges: '其他变更',
       rate: '倍率',
       current: '当前',
       include: '纳入本次同步',
