@@ -27,41 +27,113 @@ const (
 	UpstreamSyncMaxMarkup = 100.0
 	// UpstreamSyncMinMarkup 加价倍率下限，必须 > 1 才不会亏本。
 	UpstreamSyncMinMarkup = 1.0001
+	// UpstreamSyncModeManual 只在管理员手动预览 / 应用时同步。
+	UpstreamSyncModeManual = "manual"
+	// UpstreamSyncModeDaily 每天跑一次同步。
+	UpstreamSyncModeDaily = "daily"
+	// UpstreamSyncModeHourly 每小时跑一次同步。
+	UpstreamSyncModeHourly = "hourly"
+	// UpstreamSyncStatusSettingKey 各上游最近一次探测 / 同步的运行状态。
+	UpstreamSyncStatusSettingKey = "upstream_sync_status"
+	// UpstreamSyncMarkupScopePlatform 按平台覆盖加价倍率。
+	UpstreamSyncMarkupScopePlatform = "platform"
+	// UpstreamSyncMarkupScopeModel 按模型通配覆盖加价倍率。
+	UpstreamSyncMarkupScopeModel = "model"
 )
 
-// UpstreamSyncConfig 单个上游的同步配置（持久化在 settings 表，密码为 AES-GCM 密文）。
-type UpstreamSyncConfig struct {
-	ID             string    `json:"id,omitempty"`
-	Name           string    `json:"name,omitempty"`
-	Prefix         string    `json:"prefix,omitempty"`
-	BaseURL        string    `json:"base_url"`
-	Email          string    `json:"email"`
-	PasswordCipher string    `json:"password_cipher,omitempty"`
-	Markup         float64   `json:"markup"`
-	UpdatedAt      time.Time `json:"updated_at"`
+// UpstreamSyncAPIKeyCipher 档案里保存的上游 API Key（密文，不下发明文）。
+type UpstreamSyncAPIKeyCipher struct {
+	Name   string `json:"name,omitempty"`
+	Cipher string `json:"cipher"`
 }
 
-// UpstreamSyncConfigView 返回给前端的配置（绝不下发密码）。
+// UpstreamSyncMarkupOverride 在全局加价之外，按平台或模型通配覆盖倍率。
+type UpstreamSyncMarkupOverride struct {
+	Scope  string  `json:"scope"`
+	Match  string  `json:"match"`
+	Markup float64 `json:"markup"`
+}
+
+// UpstreamSyncConfig 单个上游档案（持久化在 settings 表，密码与 API Key 为 AES-GCM 密文）。
+type UpstreamSyncConfig struct {
+	ID              string                       `json:"id,omitempty"`
+	Name            string                       `json:"name,omitempty"`
+	Prefix          string                       `json:"prefix,omitempty"`
+	AdminLabel      string                       `json:"admin_label,omitempty"`
+	BaseURL         string                       `json:"base_url"`
+	Email           string                       `json:"email"`
+	PasswordCipher  string                       `json:"password_cipher,omitempty"`
+	APIKeys         []UpstreamSyncAPIKeyCipher   `json:"api_keys,omitempty"`
+	Markup          float64                      `json:"markup"`
+	MarkupOverrides []UpstreamSyncMarkupOverride `json:"markup_overrides,omitempty"`
+	SyncMode        string                       `json:"sync_mode,omitempty"`
+	AutoApply       bool                         `json:"auto_apply,omitempty"`
+	UpdatedAt       time.Time                    `json:"updated_at"`
+}
+
+// UpstreamSyncConfigView 返回给前端的配置（绝不下发密码或 API Key 明文）。
 type UpstreamSyncConfigView struct {
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	Prefix      string    `json:"prefix"`
-	BaseURL     string    `json:"base_url"`
-	Email       string    `json:"email"`
-	HasPassword bool      `json:"has_password"`
-	Markup      float64   `json:"markup"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID              string                       `json:"id"`
+	Name            string                       `json:"name"`
+	Prefix          string                       `json:"prefix"`
+	AdminLabel      string                       `json:"admin_label,omitempty"`
+	BaseURL         string                       `json:"base_url"`
+	Email           string                       `json:"email"`
+	HasPassword     bool                         `json:"has_password"`
+	HasAPIKey       bool                         `json:"has_api_key"`
+	APIKeyCount     int                          `json:"api_key_count"`
+	Markup          float64                      `json:"markup"`
+	MarkupOverrides []UpstreamSyncMarkupOverride `json:"markup_overrides,omitempty"`
+	SyncMode        string                       `json:"sync_mode"`
+	AutoApply       bool                         `json:"auto_apply"`
+	UpdatedAt       time.Time                    `json:"updated_at"`
+	// 运行状态（来自 upstream_sync_status，可能为空）。
+	PlazaEnabled             *bool      `json:"plaza_enabled,omitempty"`
+	AvailableChannelsEnabled *bool      `json:"available_channels_enabled,omitempty"`
+	AuthOK                   *bool      `json:"auth_ok,omitempty"`
+	LastError                string     `json:"last_error,omitempty"`
+	PricingSource            string     `json:"pricing_source,omitempty"`
+	LastSyncAt               *time.Time `json:"last_sync_at,omitempty"`
+	NextRunAt                *time.Time `json:"next_run_at,omitempty"`
+	PendingSafe              int        `json:"pending_safe,omitempty"`
+	PendingManual            int        `json:"pending_manual,omitempty"`
 }
 
 // UpstreamSyncConfigInput 保存配置的入参；Password 为空表示保留原密码。
+// APIKeys 非空时替换已保存的 Key；ClearAPIKeys 为 true 时清空。
 type UpstreamSyncConfigInput struct {
-	ID       string   `json:"id"`
-	Name     string   `json:"name"`
-	Prefix   string   `json:"prefix"`
-	BaseURL  string   `json:"base_url"`
-	Email    string   `json:"email"`
-	Password string   `json:"password"`
-	Markup   *float64 `json:"markup"`
+	ID              string                       `json:"id"`
+	Name            string                       `json:"name"`
+	Prefix          string                       `json:"prefix"`
+	AdminLabel      string                       `json:"admin_label"`
+	BaseURL         string                       `json:"base_url"`
+	Email           string                       `json:"email"`
+	Password        string                       `json:"password"`
+	APIKeys         []string                     `json:"api_keys"`
+	ClearAPIKeys    bool                         `json:"clear_api_keys"`
+	Markup          *float64                     `json:"markup"`
+	MarkupOverrides []UpstreamSyncMarkupOverride `json:"markup_overrides"`
+	SyncMode        string                       `json:"sync_mode"`
+	AutoApply       *bool                        `json:"auto_apply"`
+}
+
+// UpstreamSyncUpstreamStatus 单个上游最近一次探测与定时同步的结果。
+type UpstreamSyncUpstreamStatus struct {
+	PlazaEnabled             *bool      `json:"plaza_enabled,omitempty"`
+	AvailableChannelsEnabled *bool      `json:"available_channels_enabled,omitempty"`
+	AuthOK                   *bool      `json:"auth_ok,omitempty"`
+	LastError                string     `json:"last_error,omitempty"`
+	PricingSource            string     `json:"pricing_source,omitempty"`
+	LastSyncAt               *time.Time `json:"last_sync_at,omitempty"`
+	NextRunAt                *time.Time `json:"next_run_at,omitempty"`
+	PendingSafe              int        `json:"pending_safe"`
+	PendingManual            int        `json:"pending_manual"`
+	UpdatedAt                time.Time  `json:"updated_at"`
+}
+
+// UpstreamSyncStatus 全部上游的运行状态。
+type UpstreamSyncStatus struct {
+	Upstreams map[string]*UpstreamSyncUpstreamStatus `json:"upstreams"`
 }
 
 // UpstreamSyncState 上游同步的映射与上次快照，用于判断新增 / 修改 / 删除。

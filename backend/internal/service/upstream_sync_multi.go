@@ -156,12 +156,19 @@ func (s *UpstreamSyncService) loadUpstreams(ctx context.Context) ([]*UpstreamSyn
 		return nil, fmt.Errorf("load upstream sync configs: %w", err)
 	}
 
-	// 回落到迁移前的单份配置。
+	// 回落到迁移前的单份配置，并在它真有内容时写成列表。
+	// 旧键保留，回滚到旧镜像仍能读到原凭据。
 	cfg, err := s.loadLegacyConfig(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return []*UpstreamSyncConfig{normalizeUpstreamConfig(cfg)}, nil
+	normalized := normalizeUpstreamConfig(cfg)
+	if upstreamConfigHasCredentials(normalized) {
+		if err := s.saveUpstreams(ctx, []*UpstreamSyncConfig{normalized}); err != nil {
+			return nil, err
+		}
+	}
+	return []*UpstreamSyncConfig{normalized}, nil
 }
 
 // loadLegacyConfig 读取迁移前的单份配置（upstream_sync_config）。
@@ -201,7 +208,9 @@ func normalizeUpstreamConfig(cfg *UpstreamSyncConfig) *UpstreamSyncConfig {
 		cfg.Prefix = UpstreamSyncLegacyPrefix
 	}
 	if strings.TrimSpace(cfg.Name) == "" {
-		if host := upstreamSyncHost(cfg.BaseURL); host != "" {
+		if label := strings.TrimSpace(cfg.AdminLabel); label != "" {
+			cfg.Name = label
+		} else if host := upstreamSyncHost(cfg.BaseURL); host != "" {
 			cfg.Name = host
 		} else {
 			cfg.Name = cfg.ID
@@ -210,9 +219,45 @@ func normalizeUpstreamConfig(cfg *UpstreamSyncConfig) *UpstreamSyncConfig {
 	if cfg.Markup <= 0 {
 		cfg.Markup = UpstreamSyncDefaultMarkup
 	}
+	cfg.SyncMode = normalizeUpstreamSyncMode(cfg.SyncMode)
+	cfg.AdminLabel = strings.TrimSpace(cfg.AdminLabel)
 	cfg.BaseURL = strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 	cfg.Email = strings.TrimSpace(cfg.Email)
 	return cfg
+}
+
+func normalizeUpstreamSyncMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case UpstreamSyncModeDaily:
+		return UpstreamSyncModeDaily
+	case UpstreamSyncModeHourly:
+		return UpstreamSyncModeHourly
+	default:
+		return UpstreamSyncModeManual
+	}
+}
+
+// filterConfiguredUpstreams 丢掉还没填过连接信息的占位档案。
+func filterConfiguredUpstreams(list []*UpstreamSyncConfig) []*UpstreamSyncConfig {
+	out := make([]*UpstreamSyncConfig, 0, len(list))
+	for _, cfg := range list {
+		if upstreamConfigHasCredentials(cfg) {
+			out = append(out, cfg)
+		}
+	}
+	return out
+}
+
+// upstreamConfigHasCredentials 判断这份配置是不是真的接过上游。
+// 空的默认值不能写回 upstream_sync_configs，否则首次打开页面就会造出一条假档案。
+func upstreamConfigHasCredentials(cfg *UpstreamSyncConfig) bool {
+	if cfg == nil {
+		return false
+	}
+	return strings.TrimSpace(cfg.BaseURL) != "" ||
+		strings.TrimSpace(cfg.Email) != "" ||
+		strings.TrimSpace(cfg.PasswordCipher) != "" ||
+		len(cfg.APIKeys) > 0
 }
 
 func (s *UpstreamSyncService) saveUpstreams(ctx context.Context, list []*UpstreamSyncConfig) error {
@@ -282,9 +327,6 @@ func (s *UpstreamSyncService) SaveUpstream(ctx context.Context, input *UpstreamS
 		return nil, infraerrors.BadRequest("UPSTREAM_SYNC_INVALID_BASE_URL", "上游站点地址必须以 http:// 或 https:// 开头")
 	}
 	email := strings.TrimSpace(input.Email)
-	if email == "" {
-		return nil, infraerrors.BadRequest("UPSTREAM_SYNC_INVALID_EMAIL", "请填写上游登录邮箱")
-	}
 	prefix := strings.TrimSpace(input.Prefix)
 	if err := validateUpstreamSyncPrefix(prefix); err != nil {
 		return nil, err
@@ -298,6 +340,8 @@ func (s *UpstreamSyncService) SaveUpstream(ctx context.Context, input *UpstreamS
 	id := strings.TrimSpace(input.ID)
 	var cfg *UpstreamSyncConfig
 	if id == "" {
+		// 尚未保存过的空占位（首次打开页面合成的 up1）不能跟新档案一起落盘。
+		list = filterConfiguredUpstreams(list)
 		cfg = &UpstreamSyncConfig{ID: nextUpstreamSyncID(list)}
 		list = append(list, cfg)
 	} else {
@@ -340,13 +384,25 @@ func (s *UpstreamSyncService) SaveUpstream(ctx context.Context, input *UpstreamS
 	cfg.Prefix = prefix
 	cfg.BaseURL = baseURL
 	cfg.Email = email
+	cfg.AdminLabel = strings.TrimSpace(input.AdminLabel)
 	cfg.Name = strings.TrimSpace(input.Name)
 	if cfg.Name == "" {
-		if host := upstreamSyncHost(baseURL); host != "" {
+		if cfg.AdminLabel != "" {
+			cfg.Name = cfg.AdminLabel
+		} else if host := upstreamSyncHost(baseURL); host != "" {
 			cfg.Name = host
 		} else {
 			cfg.Name = cfg.ID
 		}
+	}
+	cfg.SyncMode = normalizeUpstreamSyncMode(input.SyncMode)
+	if input.AutoApply != nil {
+		cfg.AutoApply = *input.AutoApply
+	}
+	if overrides, err := normalizeMarkupOverrides(input.MarkupOverrides); err != nil {
+		return nil, err
+	} else if input.MarkupOverrides != nil {
+		cfg.MarkupOverrides = overrides
 	}
 
 	if input.Markup != nil {
@@ -371,8 +427,40 @@ func (s *UpstreamSyncService) SaveUpstream(ctx context.Context, input *UpstreamS
 		}
 		cfg.PasswordCipher = cipher
 	}
-	if strings.TrimSpace(cfg.PasswordCipher) == "" {
-		return nil, infraerrors.BadRequest("UPSTREAM_SYNC_PASSWORD_REQUIRED", "请填写上游登录密码")
+	if input.ClearAPIKeys {
+		cfg.APIKeys = nil
+	}
+	if len(input.APIKeys) > 0 {
+		if s.encryptor == nil {
+			return nil, infraerrors.BadRequest("UPSTREAM_SYNC_ENCRYPTOR_UNAVAILABLE", "加密组件不可用，无法保存 API Key")
+		}
+		stored := make([]UpstreamSyncAPIKeyCipher, 0, len(input.APIKeys))
+		for i, raw := range input.APIKeys {
+			key := strings.TrimSpace(raw)
+			if key == "" {
+				continue
+			}
+			cipher, err := s.encryptor.Encrypt(key)
+			if err != nil {
+				return nil, fmt.Errorf("encrypt upstream api key: %w", err)
+			}
+			stored = append(stored, UpstreamSyncAPIKeyCipher{
+				Name:   fmt.Sprintf("key-%d", i+1),
+				Cipher: cipher,
+			})
+		}
+		if len(stored) == 0 {
+			return nil, infraerrors.BadRequest("UPSTREAM_SYNC_API_KEY_REQUIRED", "请填写至少一把上游 API Key")
+		}
+		cfg.APIKeys = stored
+	}
+	hasLogin := email != "" && strings.TrimSpace(cfg.PasswordCipher) != ""
+	hasKey := len(cfg.APIKeys) > 0
+	if email != "" && strings.TrimSpace(cfg.PasswordCipher) == "" && !hasKey {
+		return nil, infraerrors.BadRequest("UPSTREAM_SYNC_PASSWORD_REQUIRED", "请填写上游登录密码，或改用 API Key 接入")
+	}
+	if !hasLogin && !hasKey {
+		return nil, infraerrors.BadRequest("UPSTREAM_SYNC_CREDENTIALS_REQUIRED", "请填写登录邮箱和密码，或至少一把 API Key")
 	}
 
 	cfg.UpdatedAt = time.Now()
@@ -457,14 +545,47 @@ func configView(cfg *UpstreamSyncConfig) *UpstreamSyncConfigView {
 	if markup <= 0 {
 		markup = UpstreamSyncDefaultMarkup
 	}
-	return &UpstreamSyncConfigView{
-		ID:          cfg.ID,
-		Name:        cfg.Name,
-		Prefix:      cfg.Prefix,
-		BaseURL:     cfg.BaseURL,
-		Email:       cfg.Email,
-		HasPassword: strings.TrimSpace(cfg.PasswordCipher) != "",
-		Markup:      markup,
-		UpdatedAt:   cfg.UpdatedAt,
+	mode := cfg.SyncMode
+	if mode == "" {
+		mode = UpstreamSyncModeManual
 	}
+	return &UpstreamSyncConfigView{
+		ID:              cfg.ID,
+		Name:            cfg.Name,
+		Prefix:          cfg.Prefix,
+		AdminLabel:      cfg.AdminLabel,
+		BaseURL:         cfg.BaseURL,
+		Email:           cfg.Email,
+		HasPassword:     strings.TrimSpace(cfg.PasswordCipher) != "",
+		HasAPIKey:       len(cfg.APIKeys) > 0,
+		APIKeyCount:     len(cfg.APIKeys),
+		Markup:          markup,
+		MarkupOverrides: cfg.MarkupOverrides,
+		SyncMode:        mode,
+		AutoApply:       cfg.AutoApply,
+		UpdatedAt:       cfg.UpdatedAt,
+	}
+}
+
+func normalizeMarkupOverrides(in []UpstreamSyncMarkupOverride) ([]UpstreamSyncMarkupOverride, error) {
+	if in == nil {
+		return nil, nil
+	}
+	out := make([]UpstreamSyncMarkupOverride, 0, len(in))
+	for _, item := range in {
+		scope := strings.ToLower(strings.TrimSpace(item.Scope))
+		match := strings.TrimSpace(item.Match)
+		if scope != UpstreamSyncMarkupScopePlatform && scope != UpstreamSyncMarkupScopeModel {
+			return nil, infraerrors.BadRequest("UPSTREAM_SYNC_INVALID_MARKUP_OVERRIDE", "加价覆盖的范围只能是 platform 或 model")
+		}
+		if match == "" {
+			return nil, infraerrors.BadRequest("UPSTREAM_SYNC_INVALID_MARKUP_OVERRIDE", "加价覆盖必须填写平台名或模型通配")
+		}
+		if math.IsNaN(item.Markup) || math.IsInf(item.Markup, 0) || item.Markup < UpstreamSyncMinMarkup || item.Markup > UpstreamSyncMaxMarkup {
+			return nil, infraerrors.BadRequest("UPSTREAM_SYNC_INVALID_MARKUP",
+				fmt.Sprintf("加价覆盖必须在 %.4f ~ %.0f 之间", UpstreamSyncMinMarkup, UpstreamSyncMaxMarkup))
+		}
+		out = append(out, UpstreamSyncMarkupOverride{Scope: scope, Match: match, Markup: item.Markup})
+	}
+	return out, nil
 }
