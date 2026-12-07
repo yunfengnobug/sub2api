@@ -684,6 +684,7 @@ func (s *UpstreamSyncService) rememberUpstreamStatus(ctx context.Context, upstre
 	}
 	if patch.LastSyncAt != nil {
 		prev.PendingSafe = patch.PendingSafe
+		prev.PendingText = patch.PendingText
 		prev.PendingManual = patch.PendingManual
 	}
 	if patch.ReplacePendingModels {

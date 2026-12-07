@@ -64,7 +64,12 @@ export default {
       noLinks: 'This upstream has no mapped groups yet.',
       missingPrefix: 'missing prefix',
       prefixPrompt: '{count} mapped group(s) still have no prefix. Backfilling adds the prefix to the name customers see.',
-      statusLine: 'Last sync {last}, next {next}. {safe} safe changes, {manual} waiting for confirmation.',
+      statusLine: 'Last sync {last}, next {next}.',
+      autoPriceApplied: 'Prices updated automatically: {count}',
+      autoPriceReady: 'Prices that can update automatically: {count}',
+      pendingTextLine: 'Copy still waiting for confirmation: {count}',
+      manualRemaining: '{count} item(s) still need a person (new groups, disables, removed models, or new accounts)',
+      pricePolicy: 'Rates and list prices are written automatically. Names and descriptions stay as they are until the copy is confirmed.',
       lastError: 'Latest error',
       failureNotice: 'Scheduled sync failed {count} times in a row. {error}'
     },

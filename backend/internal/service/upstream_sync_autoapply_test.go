@@ -24,6 +24,7 @@ func TestBuildSafeAutoApplyKeepsRiskyChangesForPeople(t *testing.T) {
 			{UpstreamGroupID: 3, Action: "disable", LocalGroupID: &localID},
 			{UpstreamGroupID: 4, Action: "unsupported"},
 			{UpstreamGroupID: 5, Action: "unchanged", LocalGroupID: &localID, Text: UpstreamSyncText{CurrentName: "[UP1] 不变"}},
+			{UpstreamGroupID: 6, Action: "update", LocalGroupID: &localID, Text: UpstreamSyncText{CurrentName: "[UP1] 只改价", NeedsConfirm: true}},
 		},
 		Models: []UpstreamSyncModelItem{
 			{UpstreamGroupID: 5, Added: []string{"deepseek-v4"}},
@@ -38,11 +39,11 @@ func TestBuildSafeAutoApplyKeepsRiskyChangesForPeople(t *testing.T) {
 			{UpstreamKeyID: 12, Action: "delete", LocalAccountID: &accountID},
 		},
 	}
-	req, safe, manual := buildSafeAutoApply(plan)
+	req, counts := buildSafeAutoApply(plan)
 	require.Equal(t, "up1", req.UpstreamID)
 	require.NotNil(t, req.SmokeTest)
 	require.False(t, *req.SmokeTest)
-	require.Len(t, req.Groups, 2)
+	require.Len(t, req.Groups, 3)
 	require.Equal(t, int64(1), req.Groups[0].UpstreamGroupID)
 	require.False(t, req.Groups[0].ConfirmText)
 	require.False(t, req.Groups[0].SyncModels)
@@ -50,10 +51,14 @@ func TestBuildSafeAutoApplyKeepsRiskyChangesForPeople(t *testing.T) {
 	require.Equal(t, int64(5), req.Groups[1].UpstreamGroupID)
 	require.True(t, req.Groups[1].SyncModels)
 	require.False(t, req.Groups[1].SyncPricing)
+	require.Equal(t, int64(6), req.Groups[2].UpstreamGroupID)
+	require.False(t, req.Groups[2].ConfirmText)
+	require.True(t, req.Groups[2].SyncPricing)
 	require.Len(t, req.Accounts, 1)
 	require.Equal(t, "update", req.Accounts[0].Action)
-	require.Equal(t, 3, safe)
-	require.Equal(t, 6, manual)
+	require.Equal(t, 2, counts.AutoPrice)
+	require.Equal(t, 2, counts.PendingText)
+	require.Equal(t, 6, counts.Manual)
 }
 
 func TestUpstreamSyncKeyRotationDoesNotExposeTheKey(t *testing.T) {
@@ -92,13 +97,13 @@ func TestConsecutiveScheduleFailuresRaiseAnAdminNotice(t *testing.T) {
 	svc.rememberUpstreamStatus(ctx, "up1", &UpstreamSyncUpstreamStatus{
 		AuthOK:       &ok,
 		TouchSuccess: true,
-		LastSummary:  upstreamSyncScheduleSummary(true, 2, 1),
+		LastSummary:  upstreamSyncScheduleSummary(true, upstreamSyncAutoCounts{AutoPrice: 2, PendingText: 1}),
 	})
 	done := svc.loadUpstreamStatus(ctx).Upstreams["up1"]
 	require.Equal(t, 0, done.ConsecutiveFailures)
 	require.Empty(t, done.AdminNotice)
 	require.Empty(t, done.LastError)
-	require.Equal(t, "自动应用了 2 项，还需确认 1 项", done.LastSummary)
+	require.Equal(t, "已自动改价 2 项，仍待确认文案 1 项", done.LastSummary)
 }
 
 func TestNextUpstreamSyncRun(t *testing.T) {

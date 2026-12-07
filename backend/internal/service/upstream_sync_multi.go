@@ -330,6 +330,7 @@ func applyUpstreamStatus(view *UpstreamSyncConfigView, status *UpstreamSyncUpstr
 	view.LastSyncAt = status.LastSyncAt
 	view.NextRunAt = status.NextRunAt
 	view.PendingSafe = status.PendingSafe
+	view.PendingText = status.PendingText
 	view.PendingManual = status.PendingManual
 	view.ConsecutiveFailures = status.ConsecutiveFailures
 	view.AdminNotice = status.AdminNotice

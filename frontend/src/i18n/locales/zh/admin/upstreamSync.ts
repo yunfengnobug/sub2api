@@ -58,7 +58,12 @@ export default {
       noLinks: '这个上游还没有映射分组。',
       missingPrefix: '缺少前缀',
       prefixPrompt: '还有 {count} 个已映射分组没有前缀。补上之后，用户看到的名称会带上这个标记。',
-      statusLine: '最近同步 {last}，下次 {next}。可自动应用 {safe} 项，需人工确认 {manual} 项。',
+      statusLine: '最近同步 {last}，下次 {next}。',
+      autoPriceApplied: '已自动改价 {count} 项',
+      autoPriceReady: '可自动改价 {count} 项',
+      pendingTextLine: '仍待确认文案 {count} 项',
+      manualRemaining: '另有 {count} 项需人工处理（新建、停用、下线模型或新账号）',
+      pricePolicy: '倍率和标价会自动写入；名称和描述保持原样，直到确认文案。',
       lastError: '最近一次错误',
       failureNotice: '定时同步已连续失败 {count} 次。{error}'
     },

@@ -382,16 +382,33 @@
           </div>
         </div>
 
-        <p v-if="currentUpstream" class="mt-3 text-sm text-gray-600 dark:text-gray-300">
-          {{
-            t('admin.upstreamSync.config.statusLine', {
-              last: currentUpstream.last_sync_at || '—',
-              next: currentUpstream.next_run_at || '—',
-              safe: currentUpstream.pending_safe || 0,
-              manual: currentUpstream.pending_manual || 0
-            })
-          }}
-        </p>
+        <div v-if="currentUpstream" class="mt-3 space-y-1 text-sm text-gray-600 dark:text-gray-300">
+          <p>
+            {{
+              t('admin.upstreamSync.config.statusLine', {
+                last: currentUpstream.last_sync_at || '—',
+                next: currentUpstream.next_run_at || '—'
+              })
+            }}
+          </p>
+          <p>
+            {{
+              t(
+                currentUpstream.auto_apply
+                  ? 'admin.upstreamSync.config.autoPriceApplied'
+                  : 'admin.upstreamSync.config.autoPriceReady',
+                { count: currentUpstream.pending_safe || 0 }
+              )
+            }}
+          </p>
+          <p>{{ t('admin.upstreamSync.config.pendingTextLine', { count: currentUpstream.pending_text || 0 }) }}</p>
+          <p v-if="currentUpstream.pending_manual">
+            {{ t('admin.upstreamSync.config.manualRemaining', { count: currentUpstream.pending_manual }) }}
+          </p>
+          <p v-if="currentUpstream.auto_apply" class="text-xs text-gray-500 dark:text-gray-400">
+            {{ t('admin.upstreamSync.config.pricePolicy') }}
+          </p>
+        </div>
         <p v-if="currentUpstream?.last_summary" class="mt-1 text-sm text-gray-700 dark:text-gray-200">
           {{ currentUpstream.last_summary }}
         </p>

@@ -98,6 +98,7 @@ type UpstreamSyncConfigView struct {
 	LastSyncAt               *time.Time `json:"last_sync_at,omitempty"`
 	NextRunAt                *time.Time `json:"next_run_at,omitempty"`
 	PendingSafe              int        `json:"pending_safe,omitempty"`
+	PendingText              int        `json:"pending_text,omitempty"`
 	PendingManual            int        `json:"pending_manual,omitempty"`
 	ConsecutiveFailures      int        `json:"consecutive_failures,omitempty"`
 	AdminNotice              string     `json:"admin_notice,omitempty"`
@@ -132,6 +133,7 @@ type UpstreamSyncUpstreamStatus struct {
 	LastSyncAt               *time.Time                 `json:"last_sync_at,omitempty"`
 	NextRunAt                *time.Time                 `json:"next_run_at,omitempty"`
 	PendingSafe              int                        `json:"pending_safe"`
+	PendingText              int                        `json:"pending_text"`
 	PendingManual            int                        `json:"pending_manual"`
 	PendingModels            []UpstreamSyncPendingModel `json:"pending_models,omitempty"`
 	ReplacePendingModels     bool                       `json:"-"`

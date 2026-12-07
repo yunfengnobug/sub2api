@@ -80,15 +80,16 @@ func (s *UpstreamSyncService) syncUpstreamOnSchedule(ctx context.Context, cfg *U
 		})
 		return
 	}
-	req, safe, manual := buildSafeAutoApply(plan)
+	req, counts := buildSafeAutoApply(plan)
 	if cfg.AutoApply && (len(req.Groups) > 0 || len(req.Accounts) > 0) {
 		if _, err := s.Apply(ctx, req); err != nil {
 			ok := false
 			s.rememberUpstreamStatus(ctx, cfg.ID, &UpstreamSyncUpstreamStatus{
 				AuthOK:        &ok,
 				LastError:     err.Error(),
-				PendingSafe:   safe,
-				PendingManual: manual,
+				PendingSafe:   counts.AutoPrice,
+				PendingText:   counts.PendingText,
+				PendingManual: counts.Manual,
 				LastSyncAt:    &now,
 				NextRunAt:     &next,
 				TouchFailure:  true,
@@ -102,23 +103,29 @@ func (s *UpstreamSyncService) syncUpstreamOnSchedule(ctx context.Context, cfg *U
 		LastError:     "",
 		PricingSource: plan.Upstream.PricingSource,
 		PlazaEnabled:  boolPtr(plan.Upstream.PlazaEnabled),
-		PendingSafe:   safe,
-		PendingManual: manual,
+		PendingSafe:   counts.AutoPrice,
+		PendingText:   counts.PendingText,
+		PendingManual: counts.Manual,
 		LastSyncAt:    &now,
 		NextRunAt:     &next,
 		TouchSuccess:  true,
-		LastSummary:   upstreamSyncScheduleSummary(cfg.AutoApply, safe, manual),
+		LastSummary:   upstreamSyncScheduleSummary(cfg.AutoApply, counts),
 	})
 }
 
-func upstreamSyncScheduleSummary(autoApply bool, safe, manual int) string {
-	if autoApply {
-		return fmt.Sprintf("自动应用了 %d 项，还需确认 %d 项", safe, manual)
-	}
-	if safe == 0 && manual == 0 {
+func upstreamSyncScheduleSummary(autoApply bool, counts upstreamSyncAutoCounts) string {
+	if !autoApply && counts.AutoPrice == 0 && counts.PendingText == 0 && counts.Manual == 0 {
 		return ""
 	}
-	return fmt.Sprintf("可自动应用 %d 项，还需确认 %d 项", safe, manual)
+	priceLabel := "可自动改价"
+	if autoApply {
+		priceLabel = "已自动改价"
+	}
+	summary := fmt.Sprintf("%s %d 项，仍待确认文案 %d 项", priceLabel, counts.AutoPrice, counts.PendingText)
+	if counts.Manual > 0 {
+		summary += fmt.Sprintf("，另有 %d 项需人工处理", counts.Manual)
+	}
+	return summary
 }
 
 // upstreamSyncFailureNotice 只在管理后台展示，不发邮件。
@@ -139,7 +146,7 @@ func (s *UpstreamSyncService) ApplySafe(ctx context.Context, upstreamID string) 
 	if err != nil {
 		return nil, err
 	}
-	req, _, _ := buildSafeAutoApply(plan)
+	req, _ := buildSafeAutoApply(plan)
 	if len(req.Groups) == 0 && len(req.Accounts) == 0 {
 		return &UpstreamSyncApplyResult{Groups: []UpstreamSyncApplyOutcome{}, Accounts: []UpstreamSyncApplyOutcome{}}, nil
 	}
