@@ -42,10 +42,9 @@ type EasyUpstreamAccountInput struct {
 //
 // 两种填法二选一（同时填会被拒绝，避免「以为在用成本价、其实写进了直填价」）：
 //
-//	成本价 + 分组倍率：填 Cost* 系列，单位是「每百万 token」或「每次」，
-//	                   最终价 = 成本价 × MarkupMultiplier ÷ 1e6（按次则不除）。
-//	直填最终价：      填 InputPrice/OutputPrice 等，单位是「每 1 个 token」，
-//	                   与渠道定价表存储单位一致，供精确控制或兼容旧调用方。
+//	标价：填 Cost* 系列，单位是「每百万 token」或「每次」。
+//	      渠道只写入换算后的标价，不加价。分组倍率 = RateMultiplier × MarkupMultiplier。
+//	直填标价：填 InputPrice/OutputPrice 等，单位是「每 1 个 token」，原样写入渠道。
 type EasyUpstreamPricingInput struct {
 	// BillingMode: token（按量）或 per_request（按次）。
 	BillingMode string `json:"billing_mode"`
@@ -94,14 +93,10 @@ type EasyUpstreamGroupInput struct {
 	Pricing map[string]EasyUpstreamPricingInput `json:"pricing"`
 	// AllowImageGeneration 是否允许生图。默认 false，不开则生图 403。
 	AllowImageGeneration bool `json:"allow_image_generation"`
-	// RateMultiplier 分组倍率，0 时取 1.0。
-	//
-	// 注意：这是「分组级再乘一次」的倍率，会在最终价上叠加。
-	// 想做「上游成本 × 加价倍率」请用 MarkupMultiplier，那个会直接算进单价，
-	// 两者同时用会乘两次。
+	// RateMultiplier 上游分组倍率，0 时取 1.0。
+	// 本地分组倍率 = 该值 × MarkupMultiplier。渠道标价不再乘加价。
 	RateMultiplier float64 `json:"rate_multiplier"`
-	// MarkupMultiplier 加价倍率：卖价 = 上游成本 × 该值。
-	// 例：上游 1 元、填 1.5 → 卖 1.5 元。0 或未填时取 1.0（即平价转售）。
+	// MarkupMultiplier 本站加价倍率。1 表示不加价。0 或未填时取 1.0。
 	MarkupMultiplier float64 `json:"markup_multiplier"`
 	// Accounts 主备通道，顺序即优先级：首位为主。
 	Accounts []EasyUpstreamAccountInput `json:"accounts"`
@@ -379,11 +374,10 @@ func validateEasyUpstreamInput(input *EasyUpstreamInput) ([]string, error) {
 			warnings = append(warnings, fmt.Sprintf("「%s」：%s 平台不支持 /v1/messages 分发（会被强制关闭），Claude Code 类客户端将无法使用", g.Name, g.Platform))
 		}
 
-		// 成本价模式下要提示用户「倍率会算进单价」，避免再叠加分组倍率造成乘两次。
-		if markup := easyUpstreamMarkupOf(g); markup != 1.0 && g.RateMultiplier > 0 && g.RateMultiplier != 1.0 {
+		if markup := easyUpstreamMarkupOf(g); markup != 1.0 || (g.RateMultiplier > 0 && g.RateMultiplier != 1.0) {
 			warnings = append(warnings, fmt.Sprintf(
-				"「%s」：同时设置了加价倍率 %.4f 与分组倍率 %.4f，两者会连乘（实际 = %.4f 倍）。一般只用加价倍率即可",
-				g.Name, markup, g.RateMultiplier, markup*g.RateMultiplier))
+				"「%s」：渠道写入标价，分组倍率 = %.4f × 加价 %.4f = %.4f",
+				g.Name, easyUpstreamBaseRate(g), markup, easyUpstreamGroupRate(g)))
 		}
 
 		for _, m := range g.Models {
@@ -545,10 +539,7 @@ func (s *EasyUpstreamService) Apply(ctx context.Context, input *EasyUpstreamInpu
 			Warnings:   make([]string, 0, 2),
 		}
 
-		rateMultiplier := g.RateMultiplier
-		if rateMultiplier <= 0 {
-			rateMultiplier = 1.0
-		}
+		rateMultiplier := easyUpstreamGroupRate(g)
 		allowMessages := easyUpstreamCNPlatforms[g.Platform]
 
 		// ---- 分组 ----
@@ -754,6 +745,9 @@ const easyUpstreamMaxMarkup = 100.0
 
 // easyUpstreamMarkupOf 取分组加价倍率，非法值（<=0 或 NaN）回落到 1.0。
 func easyUpstreamMarkupOf(g *EasyUpstreamGroupInput) float64 {
+	if g == nil {
+		return 1
+	}
 	m := g.MarkupMultiplier
 	if m <= 0 || m != m {
 		return 1.0
@@ -761,65 +755,60 @@ func easyUpstreamMarkupOf(g *EasyUpstreamGroupInput) float64 {
 	return m
 }
 
-// resolveEasyUpstreamPricing 把成本价换算成最终单价。
+func easyUpstreamBaseRate(g *EasyUpstreamGroupInput) float64 {
+	if g == nil || g.RateMultiplier <= 0 || g.RateMultiplier != g.RateMultiplier {
+		return 1
+	}
+	return g.RateMultiplier
+}
+
+// easyUpstreamGroupRate 本地分组倍率 = 上游分组倍率 × 本站加价。
+func easyUpstreamGroupRate(g *EasyUpstreamGroupInput) float64 {
+	return easyUpstreamBaseRate(g) * easyUpstreamMarkupOf(g)
+}
+
+// resolveEasyUpstreamPricing 把标价换成渠道存储单位，不把加价乘进单价。
 //
-// 返回可直接写入渠道定价的字段（单位与 ChannelModelPricing 一致：每 1 个 token / 每次），
-// 以及给用户看的换算说明。
-//
-// 单位说明：
-//   - 按量（token）：成本价单位是「元 / 百万 token」，最终价 = 成本 × 倍率 ÷ 1e6。
-//   - 按次（per_request）：成本价单位是「元 / 次」，最终价 = 成本 × 倍率，不除 1e6。
+// 加价放在分组倍率里，避免和同步功能各乘一次。
+//   - 按量：标价单位是「元 / 百万 token」，渠道单价 = 标价 / 1e6。
+//   - 按次：标价单位是「元 / 次」，原样写入。
 func resolveEasyUpstreamPricing(
 	g *EasyUpstreamGroupInput,
 	p EasyUpstreamPricingInput,
 ) (input, output, perRequest, imageOutput *float64, notes []string) {
 	notes = make([]string, 0, 2)
 
-	// 直填模式：原样透传，不乘倍率（倍率只在成本价模式下生效）。
 	if !p.HasCost() {
 		return p.InputPrice, p.OutputPrice, p.PerRequestPrice, p.ImageOutputPrice, notes
 	}
 
-	markup := easyUpstreamMarkupOf(g)
 	mode := p.BillingMode
 	if mode == "" {
 		mode = "token"
 	}
 
-	// 按量：成本价除以 1e6 落到每 token。
 	scaleToken := func(cost *float64) *float64 {
 		if cost == nil {
 			return nil
 		}
-		v := *cost * markup / easyUpstreamPerMillion
+		v := *cost / easyUpstreamPerMillion
 		return &v
 	}
-	// 按次：成本价本身就是每次价格，不做单位换算。
-	scaleRequest := func(cost *float64) *float64 {
-		if cost == nil {
-			return nil
-		}
-		v := *cost * markup
-		return &v
-	}
-
+	perRequest = p.CostPerRequest
 	input = scaleToken(p.CostInput)
 	output = scaleToken(p.CostOutput)
-	// 图片输出单价在渠道定价里是「每 token」，与文本同单位。
 	imageOutput = scaleToken(p.CostImageOutput)
-	perRequest = scaleRequest(p.CostPerRequest)
 
 	switch mode {
 	case "per_request":
 		notes = append(notes, fmt.Sprintf(
-			"按次计费：上游成本 %s 元/次 × 倍率 %.4f = 卖 %s 元/次",
-			formatEasyUpstreamFloat(p.CostPerRequest), markup, formatEasyUpstreamFloat(perRequest)))
+			"按次计费：渠道写入标价 %s 元/次，分组倍率 %.4f",
+			formatEasyUpstreamFloat(perRequest), easyUpstreamGroupRate(g)))
 	default:
 		if p.CostInput != nil || p.CostOutput != nil {
 			notes = append(notes, fmt.Sprintf(
-				"按量计费：上游成本（输入 %s / 输出 %s）元每百万 token × 倍率 %.4f → 写入单价（输入 %s / 输出 %s）元每 token",
-				formatEasyUpstreamFloat(p.CostInput), formatEasyUpstreamFloat(p.CostOutput),
-				markup, formatEasyUpstreamFloat(input), formatEasyUpstreamFloat(output)))
+				"按量计费：渠道写入标价（输入 %s / 输出 %s）元每 token，分组倍率 %.4f",
+				formatEasyUpstreamFloat(input), formatEasyUpstreamFloat(output), easyUpstreamGroupRate(g)))
 		}
 	}
 	return input, output, perRequest, imageOutput, notes

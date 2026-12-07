@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -407,9 +406,8 @@ func (s *UpstreamSyncService) SaveUpstream(ctx context.Context, input *UpstreamS
 
 	if input.Markup != nil {
 		markup := *input.Markup
-		if math.IsNaN(markup) || math.IsInf(markup, 0) || markup < UpstreamSyncMinMarkup || markup > UpstreamSyncMaxMarkup {
-			return nil, infraerrors.BadRequest("UPSTREAM_SYNC_INVALID_MARKUP",
-				fmt.Sprintf("加价倍率必须在 %.4f ~ %.0f 之间（必须大于 1，否则会亏本）", UpstreamSyncMinMarkup, UpstreamSyncMaxMarkup))
+		if err := validateUpstreamSyncMarkup(markup); err != nil {
+			return nil, err
 		}
 		cfg.Markup = markup
 	}
@@ -581,9 +579,8 @@ func normalizeMarkupOverrides(in []UpstreamSyncMarkupOverride) ([]UpstreamSyncMa
 		if match == "" {
 			return nil, infraerrors.BadRequest("UPSTREAM_SYNC_INVALID_MARKUP_OVERRIDE", "加价覆盖必须填写平台名或模型通配")
 		}
-		if math.IsNaN(item.Markup) || math.IsInf(item.Markup, 0) || item.Markup < UpstreamSyncMinMarkup || item.Markup > UpstreamSyncMaxMarkup {
-			return nil, infraerrors.BadRequest("UPSTREAM_SYNC_INVALID_MARKUP",
-				fmt.Sprintf("加价覆盖必须在 %.4f ~ %.0f 之间", UpstreamSyncMinMarkup, UpstreamSyncMaxMarkup))
+		if err := validateUpstreamSyncMarkup(item.Markup); err != nil {
+			return nil, err
 		}
 		out = append(out, UpstreamSyncMarkupOverride{Scope: scope, Match: match, Markup: item.Markup})
 	}

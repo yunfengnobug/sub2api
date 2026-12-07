@@ -299,6 +299,24 @@ func (s *UpstreamSyncService) Preview(ctx context.Context, upstreamID string) (*
 	if err != nil {
 		return nil, err
 	}
+	return s.previewWithConfig(ctx, cfg)
+}
+
+// Recalculate 用一份尚未保存的加价倍率重新预览，不改已保存的配置。
+func (s *UpstreamSyncService) Recalculate(ctx context.Context, upstreamID string, markup float64) (*UpstreamSyncPlan, error) {
+	if err := validateUpstreamSyncMarkup(markup); err != nil {
+		return nil, err
+	}
+	cfg, err := s.resolveUpstream(ctx, upstreamID)
+	if err != nil {
+		return nil, err
+	}
+	cloned := *cfg
+	cloned.Markup = markup
+	return s.previewWithConfig(ctx, &cloned)
+}
+
+func (s *UpstreamSyncService) previewWithConfig(ctx context.Context, cfg *UpstreamSyncConfig) (*UpstreamSyncPlan, error) {
 	up, err := s.fetchUpstream(ctx, cfg)
 	if err != nil {
 		return nil, err
@@ -438,8 +456,8 @@ func buildGroupItem(
 	item := UpstreamSyncGroupItem{
 		UpstreamGroupID: bundle.Group.ID,
 		Upstream:        bundle.Group,
-		Markup:          cfg.Markup,
-		TargetRate:      roundRate(bundle.Group.RateMultiplier * cfg.Markup),
+		Markup:          upstreamSyncEffectiveMarkup(cfg, bundle.Group.Platform),
+		TargetRate:      upstreamSyncTargetRate(cfg, bundle.Group),
 		ModelCount:      len(bundle.Models),
 		KeyCount:        len(bundle.Keys),
 	}
@@ -749,7 +767,7 @@ func buildPricingItem(bundle *upstreamSyncBundle, local *upstreamSyncLocal, stat
 		if !ok {
 			continue
 		}
-		diffs := diffPricing(existing, *m.Pricing)
+		diffs := diffPricing(existing, upstreamSyncStoredPricing(cfg, m, bundle.Group.Platform))
 		if len(diffs) == 0 {
 			continue
 		}
@@ -1022,9 +1040,10 @@ func (s *UpstreamSyncService) GeneratePriceText(ctx context.Context, req *Upstre
 	if err != nil {
 		return nil, err
 	}
-	markup := cfg.Markup
-	if req.Markup != nil && *req.Markup >= UpstreamSyncMinMarkup && *req.Markup <= UpstreamSyncMaxMarkup {
-		markup = *req.Markup
+	if req.Markup != nil {
+		if err := validateUpstreamSyncMarkup(*req.Markup); err != nil {
+			return nil, err
+		}
 	}
 	up, err := s.fetchUpstream(ctx, cfg)
 	if err != nil {
@@ -1033,6 +1052,10 @@ func (s *UpstreamSyncService) GeneratePriceText(ctx context.Context, req *Upstre
 	bundle := up.byID[req.UpstreamGroupID]
 	if bundle == nil {
 		return nil, infraerrors.BadRequest("UPSTREAM_SYNC_GROUP_NOT_FOUND", "上游不存在该分组")
+	}
+	markup := upstreamSyncEffectiveMarkup(cfg, bundle.Group.Platform)
+	if req.Markup != nil {
+		markup = *req.Markup
 	}
 	return &UpstreamSyncPriceTextResponse{
 		Description: upstreamSyncPriceText(bundle.Models, roundRate(bundle.Group.RateMultiplier*markup)),
@@ -1499,14 +1522,14 @@ func (s *UpstreamSyncService) applyGroupDecision(
 			outcome.Message = fmt.Sprintf("本地已存在同名分组「%s」（ID %d），请改名后再同步", dup.Name, dup.ID)
 			return outcome
 		}
-		targetRate := roundRate(bundle.Group.RateMultiplier * cfg.Markup)
+		targetRate := upstreamSyncTargetRate(cfg, bundle.Group)
 		if dryRun {
 			outcome.Status = "applied"
 			outcome.Message = fmt.Sprintf("演练：将新建分组「%s」（倍率 %.4f，%d 个模型）", name, targetRate, len(bundle.Models))
 			return outcome
 		}
 
-		input := buildCreateGroupInput(bundle, name, decision.Description, targetRate, cfg.Markup, decision.IsExclusive)
+		input := buildCreateGroupInput(bundle, name, decision.Description, targetRate, upstreamSyncEffectiveMarkup(cfg, bundle.Group.Platform), decision.IsExclusive)
 		group, err := s.admin.CreateGroup(ctx, input)
 		if err != nil {
 			outcome.Status = "failed"
@@ -1514,7 +1537,7 @@ func (s *UpstreamSyncService) applyGroupDecision(
 			return outcome
 		}
 
-		channel, err := s.syncChannel(ctx, group, bundle, name, decision.Description, nil, true, true)
+		channel, err := s.syncChannel(ctx, cfg, group, bundle, name, decision.Description, nil, true, true)
 		if err != nil {
 			outcome.Status = "failed"
 			outcome.LocalID = &group.ID
@@ -1529,7 +1552,7 @@ func (s *UpstreamSyncService) applyGroupDecision(
 			LocalChannelID:   channel.ID,
 			UpstreamName:     bundle.Group.Name,
 			LastUpstreamRate: bundle.Group.RateMultiplier,
-			LastMarkup:       cfg.Markup,
+			LastMarkup:       upstreamSyncEffectiveMarkup(cfg, bundle.Group.Platform),
 			ModelCount:       len(bundle.Models),
 			UpdatedAt:        time.Now(),
 		}
@@ -1561,7 +1584,7 @@ func (s *UpstreamSyncService) applyGroupDecision(
 			outcome.Message = "本地分组不存在"
 			return outcome
 		}
-		targetRate := roundRate(bundle.Group.RateMultiplier * cfg.Markup)
+		targetRate := upstreamSyncTargetRate(cfg, bundle.Group)
 
 		// 把专属分组改成公开会让受限内容出现在模型广场，必须在弹窗里显式确认，
 		// 不能因为上游的 is_exclusive 为 false 就被静默放开。
@@ -1592,7 +1615,7 @@ func (s *UpstreamSyncService) applyGroupDecision(
 			return outcome
 		}
 
-		updateInput := buildUpdateGroupInput(bundle, group, targetRate, name, description, cfg.Markup, decision)
+		updateInput := buildUpdateGroupInput(bundle, group, targetRate, name, description, upstreamSyncEffectiveMarkup(cfg, bundle.Group.Platform), decision)
 		updated, err := s.admin.UpdateGroup(ctx, group.ID, updateInput)
 		if err != nil {
 			outcome.Status = "failed"
@@ -1603,7 +1626,7 @@ func (s *UpstreamSyncService) applyGroupDecision(
 		existingChannel := local.channelByGroup[group.ID]
 		channel := existingChannel
 		if decision.SyncModels || decision.SyncPricing || existingChannel == nil {
-			channel, err = s.syncChannel(ctx, updated, bundle, name, description, existingChannel, decision.SyncModels, decision.SyncPricing)
+			channel, err = s.syncChannel(ctx, cfg, updated, bundle, name, description, existingChannel, decision.SyncModels, decision.SyncPricing)
 			if err != nil {
 				outcome.Status = "failed"
 				outcome.LocalID = &group.ID
@@ -1625,7 +1648,7 @@ func (s *UpstreamSyncService) applyGroupDecision(
 		}
 		link.UpstreamName = bundle.Group.Name
 		link.LastUpstreamRate = bundle.Group.RateMultiplier
-		link.LastMarkup = cfg.Markup
+		link.LastMarkup = upstreamSyncEffectiveMarkup(cfg, bundle.Group.Platform)
 		link.ModelCount = len(bundle.Models)
 		link.MissingCount = 0
 		link.MissingSince = time.Time{}
@@ -1728,6 +1751,7 @@ func scaledIndependentRate(independent bool, upstreamRate, markup float64) *floa
 // syncChannel 写入或更新分组绑定的渠道定价（基准价 1:1 复制 + 限制模型）。
 func (s *UpstreamSyncService) syncChannel(
 	ctx context.Context,
+	cfg *UpstreamSyncConfig,
 	group *Group,
 	bundle *upstreamSyncBundle,
 	name, description string,
@@ -1740,7 +1764,7 @@ func (s *UpstreamSyncService) syncChannel(
 		if !upstreamSyncPricingUsable(m.Pricing) {
 			continue
 		}
-		upstreamPricing = append(upstreamPricing, normalizeUpstreamPricing(m, bundle.Group.Platform))
+		upstreamPricing = append(upstreamPricing, upstreamSyncStoredPricing(cfg, m, bundle.Group.Platform))
 	}
 
 	desired := upstreamPricing

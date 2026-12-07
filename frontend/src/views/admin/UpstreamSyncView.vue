@@ -84,10 +84,13 @@
             <label class="mb-1 block text-sm text-gray-600 dark:text-gray-300">
               {{ t('admin.upstreamSync.config.markup') }}
             </label>
-            <input v-model.number="configForm.markup" type="number" step="0.01" min="1.01" class="input w-full" />
+            <input v-model.number="configForm.markup" type="number" step="0.01" min="1" class="input w-full" />
             <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
               {{ t('admin.upstreamSync.config.markupHint') }}
             </p>
+            <button class="btn btn-secondary mt-2" :disabled="recalculating" @click="handleRecalculate">
+              {{ recalculating ? t('admin.upstreamSync.config.recalculating') : t('admin.upstreamSync.config.recalculate') }}
+            </button>
           </div>
         </div>
         <div class="mt-4 flex flex-wrap items-center gap-2">
@@ -577,6 +580,7 @@ const configForm = reactive({
   markup: 1.5
 })
 const savingConfig = ref(false)
+const recalculating = ref(false)
 const deletingUpstream = ref(false)
 const testing = ref(false)
 const testResult = ref<UpstreamSyncTestResult | null>(null)
@@ -832,6 +836,19 @@ function onGroupActionChange(item: UpstreamSyncGroupItem) {
     decision.selected = true
     decision.confirmText = false
     decision.migrateToGroupId = null
+  }
+}
+
+async function handleRecalculate() {
+  recalculating.value = true
+  try {
+    const data = await upstreamSyncAPI.recalculate(selectedUpstreamId.value || undefined, configForm.markup)
+    plan.value = data
+    seedDecisions(data)
+  } catch (error: any) {
+    appStore.showError(error?.message || t('admin.upstreamSync.plan.loadFailed'))
+  } finally {
+    recalculating.value = false
   }
 }
 

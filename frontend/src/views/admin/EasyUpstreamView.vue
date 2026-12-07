@@ -43,8 +43,8 @@
           </div>
           <div>
             <label class="input-label">加价倍率</label>
-            <input v-model="form.markup" class="input" type="number" min="1.01" step="0.01" />
-            <p class="input-hint">用户价格 = 上游标价 × 上游分组倍率 × 这里的加价。默认 1.5。</p>
+            <input v-model="form.markup" class="input" type="number" min="1" step="0.01" />
+            <p class="input-hint">用户价格 = 上游标价 × 上游分组倍率 × 这里的加价。填 1 表示不加价，默认 1.5。</p>
           </div>
           <div>
             <label class="input-label">同步频率</label>

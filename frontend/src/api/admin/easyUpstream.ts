@@ -17,7 +17,7 @@ export interface EasyUpstreamPlatformOption {
 /**
  * 单个模型的定价。
  *
- * 推荐填上游成本价（cost_*），卖价由分组 markup_multiplier 自动换算。
+ * 推荐填上游标价（cost_*）。渠道保存标价，分组倍率再乘 markup_multiplier。
  * 单位：按量计费为「元 / 百万 token」，按次计费为「元 / 次」。
  *
  * input_price 等直填字段仍被后端接受（单位为每 1 个 token），

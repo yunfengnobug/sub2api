@@ -336,6 +336,15 @@ export async function apply(payload: UpstreamSyncApplyRequest): Promise<Upstream
   return data
 }
 
+export async function recalculate(upstreamId: string | undefined, markup: number): Promise<UpstreamSyncPlan> {
+  const { data } = await apiClient.post<UpstreamSyncPlan>(
+    '/admin/upstream-sync/recalculate',
+    { upstream_id: upstreamId, markup },
+    { timeout: SYNC_TIMEOUT }
+  )
+  return data
+}
+
 export async function generatePriceText(
   upstreamId: string | undefined,
   upstreamGroupId: number,
@@ -356,6 +365,7 @@ const upstreamSyncAPI = {
   testConnection,
   getState,
   preview,
+  recalculate,
   apply,
   generatePriceText
 }

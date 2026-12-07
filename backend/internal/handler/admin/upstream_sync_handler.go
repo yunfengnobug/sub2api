@@ -114,6 +114,24 @@ func (h *UpstreamSyncHandler) Apply(c *gin.Context) {
 	response.Success(c, result)
 }
 
+// Recalculate 用尚未保存的加价倍率重新预览。
+func (h *UpstreamSyncHandler) Recalculate(c *gin.Context) {
+	var req struct {
+		UpstreamID string  `json:"upstream_id"`
+		Markup     float64 `json:"markup"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数错误："+err.Error())
+		return
+	}
+	plan, err := h.syncService.Recalculate(c.Request.Context(), req.UpstreamID, req.Markup)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, plan)
+}
+
 // GeneratePriceText 按当前加价倍率生成不含上游信息的价格文案。
 func (h *UpstreamSyncHandler) GeneratePriceText(c *gin.Context) {
 	var req service.UpstreamSyncPriceTextRequest

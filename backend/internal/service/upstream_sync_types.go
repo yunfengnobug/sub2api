@@ -25,8 +25,8 @@ const (
 	UpstreamSyncDefaultMarkup = 1.5
 	// UpstreamSyncMaxMarkup 加价倍率上限，防止误填导致天价或亏损。
 	UpstreamSyncMaxMarkup = 100.0
-	// UpstreamSyncMinMarkup 加价倍率下限，必须 > 1 才不会亏本。
-	UpstreamSyncMinMarkup = 1.0001
+	// UpstreamSyncMinMarkup 加价倍率下限。1 表示不加价，按上游标价原样转售。
+	UpstreamSyncMinMarkup = 1.0
 	// UpstreamSyncModeManual 只在管理员手动预览 / 应用时同步。
 	UpstreamSyncModeManual = "manual"
 	// UpstreamSyncModeDaily 每天跑一次同步。

@@ -147,6 +147,7 @@ func registerUpstreamSyncRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		upstreamSync.POST("/test", h.Admin.UpstreamSync.TestConnection)
 		upstreamSync.GET("/state", h.Admin.UpstreamSync.GetState)
 		upstreamSync.POST("/preview", h.Admin.UpstreamSync.Preview)
+		upstreamSync.POST("/recalculate", h.Admin.UpstreamSync.Recalculate)
 		upstreamSync.POST("/apply", h.Admin.UpstreamSync.Apply)
 		upstreamSync.POST("/price-text", h.Admin.UpstreamSync.GeneratePriceText)
 	}

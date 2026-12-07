@@ -11,7 +11,9 @@ export default {
       passwordKept: 'saved, leave empty to keep',
       passwordPlaceholder: 'Leave empty to keep the saved password',
       markup: 'Markup',
-      markupHint: 'Local price = upstream cost × markup. It must be greater than 1, otherwise you lose money.',
+      markupHint: 'Customer price = upstream list price × upstream group rate × this markup. Use 1 to sell at the list price. The channel keeps the list price.',
+      recalculate: 'Preview with this markup',
+      recalculating: 'Recalculating...',
       prefix: 'Upstream prefix',
       prefixHint:
         '2-12 letters, digits, underscores or hyphens. New group names are prefixed with [prefix] so multiple upstreams stay distinguishable.',
