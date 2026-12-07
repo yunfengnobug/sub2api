@@ -97,6 +97,7 @@ export interface UpstreamSyncCandidate {
   is_exclusive: boolean
   description: string
   rate_multiplier: number
+  high_confidence?: boolean
 }
 
 /** 删除本地分组前的影响面。 */

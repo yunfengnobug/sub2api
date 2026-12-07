@@ -9,6 +9,23 @@ export interface MappedGroupLinkDisplay {
  * 分组名已经以 [前缀] 开头时不再另画一枚徽章。
  * 还没有前缀的分组仍返回徽章，配合「缺少前缀」提示区分。
  */
+export interface GroupClaimCandidate {
+  local_group_id: number
+  name: string
+  score: number
+  description?: string
+  is_exclusive?: boolean
+  high_confidence?: boolean
+}
+
+/** 与后端 upstreamSyncPickClaim 一致：唯一的高置信候选才默认绑定。 */
+export function preferredGroupClaim(candidates?: GroupClaimCandidate[] | null): GroupClaimCandidate | null {
+  if (!candidates?.length || !candidates[0].high_confidence) return null
+  const next = candidates[1]
+  if (next?.high_confidence && candidates[0].score - next.score < 0.15) return null
+  return candidates[0]
+}
+
 export function mappedGroupShowsPrefixBadge(link: MappedGroupLinkDisplay): boolean {
   const prefix = (link.prefix ?? '').trim()
   if (!prefix) return false

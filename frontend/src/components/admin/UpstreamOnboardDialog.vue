@@ -142,7 +142,7 @@
                 <td class="py-2 pr-4 text-gray-900 dark:text-white">
                   {{ group.text.suggested_name || group.text.current_name || t('admin.upstreamSync.onboard.unnamed') }}
                 </td>
-                <td class="py-2 pr-4">{{ actionLabel(group.action) }}</td>
+                <td class="py-2 pr-4">{{ decisionLabel(group) }}</td>
                 <td class="py-2 pr-4">{{ group.model_count }}</td>
                 <td class="py-2">{{ group.target_rate }}</td>
               </tr>
@@ -224,6 +224,7 @@ const confirming = ref(false)
 const smokeTest = ref(false)
 const error = ref('')
 const plan = ref<EasyUpstreamOnboardResult['plan'] | null>(null)
+const decisions = ref<EasyUpstreamOnboardResult['decisions'] | null>(null)
 const upstreamId = ref('')
 const result = ref<EasyUpstreamConfirmResult | null>(null)
 
@@ -233,6 +234,7 @@ watch(
     if (!open && result.value) {
       form.value = emptyForm()
       plan.value = null
+      decisions.value = null
       result.value = null
       error.value = ''
       upstreamId.value = ''
@@ -240,6 +242,14 @@ watch(
     }
   }
 )
+
+function decisionLabel(group: EasyUpstreamOnboardResult['plan']['groups'][number]) {
+  const decision = decisions.value?.groups?.find((item) => item.upstream_group_id === group.upstream_group_id)
+  if (group.action === 'unmapped' && decision?.action === 'update' && decision.name) {
+    return t('admin.upstreamSync.onboard.actionClaim', { name: decision.name })
+  }
+  return actionLabel(group.action)
+}
 
 function actionLabel(action: string) {
   switch (action) {
@@ -292,6 +302,7 @@ async function handleDiscover() {
     })
     upstreamId.value = out.config?.id || out.plan?.upstream_id || ''
     plan.value = out.plan
+    decisions.value = out.decisions
     if (upstreamId.value) emit('connected', upstreamId.value)
   } catch (e: unknown) {
     plan.value = null

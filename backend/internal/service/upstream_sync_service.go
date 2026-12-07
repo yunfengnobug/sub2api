@@ -558,7 +558,7 @@ func buildGroupItem(
 		UpstreamDescription:  bundle.Group.Description,
 		NeedsConfirm:         true,
 	}
-	item.Candidates = rankGroupCandidates(bundle, local, claimed)
+	item.Candidates = rankGroupCandidates(bundle, local, claimed, cfg.BaseURL)
 	if len(item.Candidates) == 0 {
 		item.Warnings = append(item.Warnings, "未找到可自动匹配的本地分组，请选择「新建分组」或手动指定已有分组")
 	}
@@ -614,7 +614,9 @@ func diffGroupFields(localGroup *Group, bundle *upstreamSyncBundle, targetRate f
 }
 
 // rankGroupCandidates 为未映射的上游分组推荐本地候选分组。
-func rankGroupCandidates(bundle *upstreamSyncBundle, local *upstreamSyncLocal, claimed map[int64]bool) []UpstreamSyncCandidate {
+//
+// 名称、平台和账号地址（base_url 的站点根）都会加分。名称加平台，或账号地址加平台，视为高置信。
+func rankGroupCandidates(bundle *upstreamSyncBundle, local *upstreamSyncLocal, claimed map[int64]bool, siteURL string) []UpstreamSyncCandidate {
 	upstreamModels := make(map[string]struct{}, len(bundle.Models))
 	for _, m := range bundle.Models {
 		upstreamModels[strings.ToLower(m.Name)] = struct{}{}
@@ -651,21 +653,32 @@ func rankGroupCandidates(bundle *upstreamSyncBundle, local *upstreamSyncLocal, c
 				}
 			}
 		}
-		if bundle.Group.Platform != "" && strings.EqualFold(g.Platform, bundle.Group.Platform) {
+		platformMatch := bundle.Group.Platform != "" && strings.EqualFold(g.Platform, bundle.Group.Platform)
+		if platformMatch {
 			score += 0.15
 			if reason == "" {
 				reason = "平台一致"
 			}
 		}
-		if nameSimilarity(g.Name, bundle.Group.Name) > 0 {
-			score += 0.15 * nameSimilarity(g.Name, bundle.Group.Name)
+		nameScore := upstreamSyncGroupNameScore(g.Name, bundle.Group.Name)
+		if nameScore > 0 {
+			score += 0.15 * nameScore
+			if nameScore == 1 {
+				score += 0.4
+			}
 			if reason == "" {
 				reason = "名称相近"
 			}
 		}
+		baseMatch := groupAccountBaseMatches(local, g.ID, siteURL)
+		if baseMatch {
+			score += 0.45
+			reason = "账号地址一致"
+		}
 		if score < 0.2 {
 			continue
 		}
+		exactName := nameScore == 1
 		candidates = append(candidates, UpstreamSyncCandidate{
 			LocalGroupID:   g.ID,
 			Name:           g.Name,
@@ -674,6 +687,7 @@ func rankGroupCandidates(bundle *upstreamSyncBundle, local *upstreamSyncLocal, c
 			IsExclusive:    g.IsExclusive,
 			Description:    g.Description,
 			RateMultiplier: g.RateMultiplier,
+			HighConfidence: (exactName && platformMatch) || (baseMatch && platformMatch) || score >= 0.8,
 		})
 	}
 
@@ -850,6 +864,7 @@ func buildAccountItems(
 	cfg *UpstreamSyncConfig,
 ) []UpstreamSyncAccountItem {
 	items := make([]UpstreamSyncAccountItem, 0, len(up.Keys))
+	claimedAccounts := map[int64]bool{}
 	for _, key := range up.Keys {
 		item := UpstreamSyncAccountItem{
 			UpstreamKeyID:   key.ID,
@@ -875,6 +890,14 @@ func buildAccountItems(
 			matched = local.accountByAPIKey[key.Key]
 			item.MatchedBy = "密钥一致"
 		}
+		if matched != nil {
+			if claimedAccounts[matched.ID] {
+				matched = nil
+				item.MatchedBy = ""
+			} else {
+				claimedAccounts[matched.ID] = true
+			}
+		}
 
 		if groupItem := groupItems[key.GroupID]; groupItem != nil {
 			if groupItem.Action == "unsupported" {
@@ -886,6 +909,22 @@ func buildAccountItems(
 			if groupItem.LocalGroupID != nil {
 				target := *groupItem.LocalGroupID
 				item.TargetGroupID = &target
+			}
+		}
+
+		if matched == nil && item.TargetGroupID == nil {
+			if groupItem := groupItems[key.GroupID]; groupItem != nil {
+				if cand, ok := upstreamSyncPickClaim(groupItem.Candidates); ok {
+					id := cand.LocalGroupID
+					item.TargetGroupID = &id
+				}
+			}
+		}
+		if matched == nil && item.TargetGroupID != nil {
+			if acc := claimAccountByBase(local, cfg, *item.TargetGroupID, key, claimedAccounts); acc != nil {
+				matched = acc
+				item.MatchedBy = "账号地址"
+				claimedAccounts[acc.ID] = true
 			}
 		}
 
@@ -2321,6 +2360,94 @@ func upstreamSyncToInt64(raw any) int64 {
 	default:
 		return 0
 	}
+}
+
+// upstreamSyncGroupNameScore 比较分组名，忽略已有的 [前缀]。
+func upstreamSyncGroupNameScore(localName, upstreamName string) float64 {
+	score := nameSimilarity(localName, upstreamName)
+	stripped := nameSimilarity(upstreamSyncStripBracketPrefix(localName), upstreamName)
+	if stripped > score {
+		return stripped
+	}
+	return score
+}
+
+func upstreamSyncStripBracketPrefix(name string) string {
+	name = strings.TrimSpace(name)
+	if !strings.HasPrefix(name, "[") {
+		return name
+	}
+	end := strings.Index(name, "]")
+	if end <= 1 {
+		return name
+	}
+	return strings.TrimSpace(name[end+1:])
+}
+
+func groupAccountBaseMatches(local *upstreamSyncLocal, groupID int64, siteURL string) bool {
+	if local == nil || strings.TrimSpace(siteURL) == "" {
+		return false
+	}
+	for i := range local.accounts {
+		account := &local.accounts[i]
+		if !containsInt64(account.GroupIDs, groupID) {
+			continue
+		}
+		if upstreamSyncAccountBaseMatches(account, siteURL) {
+			return true
+		}
+	}
+	return false
+}
+
+func upstreamSyncAccountBaseMatches(account *Account, siteURL string) bool {
+	if account == nil {
+		return false
+	}
+	base := credentialString(account.Credentials, "base_url")
+	root := strings.TrimRight(strings.ToLower(upstreamSyncSiteRoot(siteURL)), "/")
+	got := strings.TrimRight(strings.ToLower(upstreamSyncSiteRoot(base)), "/")
+	if root == "" || got == "" {
+		return false
+	}
+	return got == root
+}
+
+// upstreamSyncPickClaim 选出唯一的高置信本地分组。两个候选太接近时不自动绑定。
+func upstreamSyncPickClaim(candidates []UpstreamSyncCandidate) (UpstreamSyncCandidate, bool) {
+	if len(candidates) == 0 || !candidates[0].HighConfidence {
+		return UpstreamSyncCandidate{}, false
+	}
+	if len(candidates) > 1 && candidates[1].HighConfidence && candidates[0].Score-candidates[1].Score < 0.15 {
+		return UpstreamSyncCandidate{}, false
+	}
+	return candidates[0], true
+}
+
+func claimAccountByBase(local *upstreamSyncLocal, cfg *UpstreamSyncConfig, groupID int64, key UpstreamSyncKey, claimed map[int64]bool) *Account {
+	if local == nil || cfg == nil || groupID <= 0 {
+		return nil
+	}
+	var found *Account
+	for i := range local.accounts {
+		account := &local.accounts[i]
+		if claimed[account.ID] || !containsInt64(account.GroupIDs, groupID) {
+			continue
+		}
+		if !upstreamSyncAccountBaseMatches(account, cfg.BaseURL) {
+			continue
+		}
+		if account.Extra != nil {
+			if id := upstreamSyncToInt64(account.Extra[UpstreamSyncAccountKeyIDExtraKey]); id > 0 && id != key.ID {
+				continue
+			}
+		}
+		if found != nil {
+			return nil
+		}
+		found = account
+	}
+	return found
 }
 
 func nameSimilarity(a, b string) float64 {

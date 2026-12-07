@@ -272,6 +272,8 @@ type UpstreamSyncCandidate struct {
 	IsExclusive    bool    `json:"is_exclusive"`
 	Description    string  `json:"description"`
 	RateMultiplier float64 `json:"rate_multiplier"`
+	// HighConfidence 名称、平台或账号地址足够像同一条通道，确认接入时默认绑定而不是新建。
+	HighConfidence bool `json:"high_confidence,omitempty"`
 }
 
 // UpstreamSyncGroupImpact 删除本地分组前必须展示的影响面。

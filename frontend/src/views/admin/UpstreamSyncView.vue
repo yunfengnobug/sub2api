@@ -439,6 +439,12 @@
                   {{ c.score }}）
                 </option>
               </select>
+              <span
+                v-if="groupDecisions[item.upstream_group_id]?.action.startsWith('bind:')"
+                class="text-xs text-gray-500 dark:text-gray-400"
+              >
+                {{ t('admin.upstreamSync.groups.claimDefault') }}
+              </span>
             </div>
 
             <!-- 上游已消失：选择停用或删除 -->
@@ -744,7 +750,7 @@ import upstreamSyncAPI, {
   type UpstreamSyncPlan,
   type UpstreamSyncTestResult
 } from '@/api/admin/upstreamSync'
-import { mappedGroupShowsPrefixBadge } from '@/views/admin/upstreamSyncDisplay'
+import { mappedGroupShowsPrefixBadge, preferredGroupClaim } from '@/views/admin/upstreamSyncDisplay'
 
 const { t } = useI18n()
 const appStore = useAppStore()
@@ -1150,13 +1156,16 @@ function seedDecisions(data: UpstreamSyncPlan) {
     // 删除类动作默认不勾选：破坏性操作必须显式确认。
     const unmapped = item.action === 'unmapped'
     const readOnly = item.action === 'unsupported' || item.action === 'missing'
+    const claim = unmapped ? preferredGroupClaim(item.candidates) : null
     groupDecisions[item.upstream_group_id] = {
-      selected: !readOnly && (item.action === 'create' || item.action === 'update'),
-      action: unmapped ? 'skip' : readOnly ? 'skip' : item.action,
-      localGroupId: item.local_group_id,
-      name: item.text.suggested_name || item.text.current_name || item.text.upstream_name,
-      description: item.text.suggested_description || item.text.current_description || '',
-      isExclusive: item.is_exclusive,
+      selected: !readOnly && (item.action === 'create' || item.action === 'update' || !!claim),
+      action: claim ? 'bind:' + claim.local_group_id : unmapped ? 'skip' : readOnly ? 'skip' : item.action,
+      localGroupId: claim ? claim.local_group_id : item.local_group_id,
+      name: claim ? claim.name : item.text.suggested_name || item.text.current_name || item.text.upstream_name,
+      description: claim
+        ? claim.description || ''
+        : item.text.suggested_description || item.text.current_description || '',
+      isExclusive: claim ? !!claim.is_exclusive : item.is_exclusive,
       confirmText: false,
       migrateToGroupId: null
     }

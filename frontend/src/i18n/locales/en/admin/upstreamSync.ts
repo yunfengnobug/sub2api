@@ -85,6 +85,7 @@ export default {
       pricingPlaza: 'Prices come from the model plaza list prices.',
       unnamed: 'Unnamed group',
       actionUnmapped: 'Create',
+      actionClaim: 'Bind existing group {name}',
       actionUpdate: 'Update',
       actionUnchanged: 'Keep and check models',
       actionUnsupported: 'Skip (platform not supported)',
@@ -172,6 +173,7 @@ export default {
       skip: 'Skip for now',
       createNew: 'Create new group',
       bindTo: 'Bind to existing group',
+      claimDefault: 'High-confidence match. Confirming onboarding binds this group instead of creating a new one.',
       confirmText: 'Confirm name and description',
       confirmed: 'Text confirmed',
       impact:

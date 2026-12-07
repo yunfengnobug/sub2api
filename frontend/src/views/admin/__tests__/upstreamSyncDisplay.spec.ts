@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { mappedGroupShowsPrefixBadge } from '@/views/admin/upstreamSyncDisplay'
+import { mappedGroupShowsPrefixBadge, preferredGroupClaim } from '@/views/admin/upstreamSyncDisplay'
 
 describe('mapped group prefix badge', () => {
   it('omits the badge when the stored name already starts with the prefix', () => {
@@ -42,6 +42,23 @@ describe('mapped group prefix badge', () => {
         has_prefix: false
       })
     ).toBe(false)
+  })
+
+  it('defaults to the only high-confidence local group', () => {
+    const claim = preferredGroupClaim([
+      { local_group_id: 8, name: 'DeepSeek 通道', score: 0.9, high_confidence: true },
+      { local_group_id: 9, name: '其他', score: 0.3, high_confidence: false }
+    ])
+    expect(claim?.local_group_id).toBe(8)
+  })
+
+  it('does not pick when two high-confidence groups are too close', () => {
+    expect(
+      preferredGroupClaim([
+        { local_group_id: 8, name: '甲', score: 0.9, high_confidence: true },
+        { local_group_id: 9, name: '乙', score: 0.88, high_confidence: true }
+      ])
+    ).toBeNull()
   })
 
   it('does not unconditionally paint the prefix in front of the stored group name', () => {

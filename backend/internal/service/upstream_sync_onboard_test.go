@@ -9,6 +9,80 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestBuildFirstRunApplyBindsHighConfidenceGroup(t *testing.T) {
+	plan := &UpstreamSyncPlan{
+		UpstreamID: "up2",
+		Groups: []UpstreamSyncGroupItem{{
+			UpstreamGroupID: 3,
+			Action:          "unmapped",
+			Text: UpstreamSyncText{
+				SuggestedName:        "[UP2] DeepSeek 通道",
+				SuggestedDescription: "按量计费",
+			},
+			Candidates: []UpstreamSyncCandidate{{
+				LocalGroupID:   8,
+				Name:           "DeepSeek 通道",
+				Description:    "本地说明",
+				Score:          0.9,
+				HighConfidence: true,
+				Reason:         "名称相近",
+			}},
+		}},
+	}
+	req := buildFirstRunApply(plan, nil)
+	require.Len(t, req.Groups, 1)
+	require.Equal(t, "update", req.Groups[0].Action)
+	require.NotNil(t, req.Groups[0].LocalGroupID)
+	require.Equal(t, int64(8), *req.Groups[0].LocalGroupID)
+	require.Equal(t, "DeepSeek 通道", req.Groups[0].Name)
+	require.False(t, req.Groups[0].ConfirmText)
+}
+
+func TestUpstreamSyncPickClaimSkipsAmbiguousMatches(t *testing.T) {
+	_, ok := upstreamSyncPickClaim([]UpstreamSyncCandidate{
+		{LocalGroupID: 1, Score: 0.9, HighConfidence: true},
+		{LocalGroupID: 2, Score: 0.88, HighConfidence: true},
+	})
+	require.False(t, ok)
+	picked, ok := upstreamSyncPickClaim([]UpstreamSyncCandidate{
+		{LocalGroupID: 1, Score: 0.9, HighConfidence: true},
+		{LocalGroupID: 2, Score: 0.4, HighConfidence: false},
+	})
+	require.True(t, ok)
+	require.Equal(t, int64(1), picked.LocalGroupID)
+}
+
+func TestRankGroupCandidatesUsesNamePlatformAndAccountBase(t *testing.T) {
+	input := 1e-6
+	bundle := &upstreamSyncBundle{
+		Group:  UpstreamSyncGroup{ID: 3, Name: "DeepSeek 通道", Platform: PlatformDeepseek},
+		Models: []UpstreamSyncPlazaModel{{Name: "deepseek-v4", Pricing: &ChannelModelPricing{BillingMode: BillingModeToken, InputPrice: &input}}},
+	}
+	local := &upstreamSyncLocal{
+		groups: []Group{{
+			ID:       8,
+			Name:     "[OLD] DeepSeek 通道",
+			Platform: PlatformDeepseek,
+		}},
+		channelByGroup: map[int64]*Channel{
+			8: {ModelPricing: []ChannelModelPricing{{Models: []string{"deepseek-v4"}, BillingMode: BillingModeToken, InputPrice: &input}}},
+		},
+		accounts: []Account{{
+			ID:          4,
+			GroupIDs:    []int64{8},
+			Credentials: map[string]any{"base_url": "https://relay.example.com/v1"},
+		}},
+	}
+	candidates := rankGroupCandidates(bundle, local, map[int64]bool{}, "https://relay.example.com")
+	require.NotEmpty(t, candidates)
+	require.Equal(t, int64(8), candidates[0].LocalGroupID)
+	require.True(t, candidates[0].HighConfidence)
+	require.Contains(t, candidates[0].Reason, "账号地址")
+	picked, ok := upstreamSyncPickClaim(candidates)
+	require.True(t, ok)
+	require.Equal(t, int64(8), picked.LocalGroupID)
+}
+
 func TestBuildFirstRunApplyCreatesPrefixedGroupsAndSkipsRiskyActions(t *testing.T) {
 	localID := int64(8)
 	plan := &UpstreamSyncPlan{
