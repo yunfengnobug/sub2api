@@ -132,7 +132,7 @@
         </p>
         <ul v-else class="mt-3 space-y-1 text-sm text-gray-700 dark:text-gray-300">
           <li v-for="link in links" :key="link.upstream_id + ':' + link.local_group_id">
-            [{{ link.prefix }}]
+            <template v-if="mappedGroupShowsPrefixBadge(link)">[{{ link.prefix }}] </template>
             <span v-if="link.admin_label">{{ link.admin_label }} · </span>
             {{ link.local_group_name || '#' + link.local_group_id }}
             <span v-if="!link.has_prefix" class="text-amber-700 dark:text-amber-300">
@@ -588,6 +588,7 @@ import upstreamSyncAPI, {
   type UpstreamSyncPlan,
   type UpstreamSyncTestResult
 } from '@/api/admin/upstreamSync'
+import { mappedGroupShowsPrefixBadge } from '@/views/admin/upstreamSyncDisplay'
 
 const { t } = useI18n()
 const appStore = useAppStore()
