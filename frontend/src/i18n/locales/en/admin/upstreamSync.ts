@@ -11,7 +11,9 @@ export default {
       passwordKept: 'saved, leave empty to keep',
       passwordPlaceholder: 'Leave empty to keep the saved password',
       markup: 'Markup',
-      markupHint: 'Local price = upstream cost × markup. It must be greater than 1, otherwise you lose money.',
+      markupHint: 'Customer price = upstream list price × upstream group rate × this markup. Use 1 to sell at the list price. The channel keeps the list price.',
+      recalculate: 'Preview with this markup',
+      recalculating: 'Recalculating...',
       prefix: 'Upstream prefix',
       prefixHint:
         '2-12 letters, digits, underscores or hyphens. New group names are prefixed with [prefix] so multiple upstreams stay distinguishable.',
@@ -30,7 +32,14 @@ export default {
       testOk: 'Connected',
       balance: 'balance',
       keys: 'keys',
-      groups: 'groups'
+      groups: 'groups',
+      linksTitle: 'Mapped groups',
+      linksHint: 'Filtered to the selected upstream. Adding the prefix also updates the name shown in the model plaza.',
+      backfill: 'Add the prefix to groups that lack it',
+      backfilling: 'Updating names...',
+      noLinks: 'This upstream has no mapped groups yet.',
+      missingPrefix: 'missing prefix',
+      statusLine: 'Last sync {last}, next {next}. {safe} safe changes, {manual} waiting for confirmation.'
     },
     actions: {
       title: 'Sync Actions',
@@ -42,6 +51,8 @@ export default {
       syncPricing: 'Sync pricing',
       refreshPlaza: 'Refresh plaza preview',
       syncAll: 'Sync all',
+      applySafe: 'Apply safe changes',
+      applyingSafe: 'Applying safe changes...',
       applying: 'Syncing...',
       plazaRefreshed: 'Plaza preview refreshed (the plaza is generated from channel pricing, nothing to write)',
       create: 'Create',

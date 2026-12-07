@@ -89,6 +89,30 @@ func (h *UpstreamSyncHandler) GetState(c *gin.Context) {
 	response.Success(c, state)
 }
 
+// ListLinks 返回已映射分组，可按上游筛选。
+func (h *UpstreamSyncHandler) ListLinks(c *gin.Context) {
+	links, err := h.syncService.ListLinks(c.Request.Context(), c.Query("upstream_id"))
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, links)
+}
+
+// BackfillPrefixes 给已映射分组补上前缀，不改映射。
+func (h *UpstreamSyncHandler) BackfillPrefixes(c *gin.Context) {
+	var req struct {
+		UpstreamID string `json:"upstream_id"`
+	}
+	_ = c.ShouldBindJSON(&req)
+	result, err := h.syncService.BackfillPrefixes(c.Request.Context(), req.UpstreamID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, result)
+}
+
 // Preview 拉取上游并生成差异计划（除缺失计数外不写库）。
 func (h *UpstreamSyncHandler) Preview(c *gin.Context) {
 	plan, err := h.syncService.Preview(c.Request.Context(), upstreamSyncUpstreamID(c))
@@ -97,6 +121,23 @@ func (h *UpstreamSyncHandler) Preview(c *gin.Context) {
 		return
 	}
 	response.Success(c, plan)
+}
+
+// ApplySafe 只写入倍率、标价、有标价的新模型和 Key 轮换。
+func (h *UpstreamSyncHandler) ApplySafe(c *gin.Context) {
+	var req struct {
+		UpstreamID string `json:"upstream_id"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数错误："+err.Error())
+		return
+	}
+	result, err := h.syncService.ApplySafe(c.Request.Context(), req.UpstreamID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, result)
 }
 
 // Apply 按管理员确认后的决定写入本地数据。
@@ -112,6 +153,24 @@ func (h *UpstreamSyncHandler) Apply(c *gin.Context) {
 		return
 	}
 	response.Success(c, result)
+}
+
+// Recalculate 用尚未保存的加价倍率重新预览。
+func (h *UpstreamSyncHandler) Recalculate(c *gin.Context) {
+	var req struct {
+		UpstreamID string  `json:"upstream_id"`
+		Markup     float64 `json:"markup"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数错误："+err.Error())
+		return
+	}
+	plan, err := h.syncService.Recalculate(c.Request.Context(), req.UpstreamID, req.Markup)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, plan)
 }
 
 // GeneratePriceText 按当前加价倍率生成不含上游信息的价格文案。

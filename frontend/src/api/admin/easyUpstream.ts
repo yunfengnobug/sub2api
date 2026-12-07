@@ -17,7 +17,7 @@ export interface EasyUpstreamPlatformOption {
 /**
  * 单个模型的定价。
  *
- * 推荐填上游成本价（cost_*），卖价由分组 markup_multiplier 自动换算。
+ * 推荐填上游标价（cost_*）。渠道保存标价，分组倍率再乘 markup_multiplier。
  * 单位：按量计费为「元 / 百万 token」，按次计费为「元 / 次」。
  *
  * input_price 等直填字段仍被后端接受（单位为每 1 个 token），
@@ -94,6 +94,72 @@ export interface EasyUpstreamResult {
   warnings: string[]
 }
 
+export interface EasyUpstreamOnboardInput {
+  id?: string
+  name?: string
+  prefix?: string
+  admin_label?: string
+  base_url: string
+  email?: string
+  password?: string
+  api_keys?: string[]
+  markup?: number
+  sync_mode?: 'manual' | 'daily' | 'hourly'
+  auto_apply?: boolean
+}
+
+export interface EasyUpstreamOnboardGroup {
+  upstream_group_id: number
+  action: string
+  model_count: number
+  target_rate: number
+  warnings?: string[]
+  text: {
+    suggested_name: string
+    current_name: string
+  }
+}
+
+export interface EasyUpstreamOnboardResult {
+  config: {
+    id: string
+    name: string
+    prefix: string
+    markup: number
+    sync_mode: string
+    auto_apply: boolean
+    plaza_enabled?: boolean
+    pricing_source?: string
+  }
+  plan: {
+    upstream_id: string
+    prefix: string
+    markup: number
+    warnings?: string[]
+    upstream: {
+      plaza_enabled: boolean
+      pricing_source?: string
+      key_count: number
+      group_count: number
+      model_count: number
+    }
+    groups: EasyUpstreamOnboardGroup[]
+    accounts: Array<{ action: string; upstream_key_name: string }>
+  }
+  decisions: {
+    upstream_id: string
+    groups: Array<{ upstream_group_id: number; action: string; name: string }>
+    accounts: Array<{ upstream_key_id: number; action: string }>
+  }
+}
+
+export interface EasyUpstreamConfirmResult {
+  groups: Array<{ action: string; status: string; message?: string }>
+  accounts: Array<{ action: string; status: string; message?: string }>
+  warnings?: string[]
+  errors?: string[]
+}
+
 export const easyUpstreamAPI = {
   async platforms(): Promise<EasyUpstreamPlatformOption[]> {
     const res = await apiClient.get('/admin/easy-upstream/platforms')
@@ -107,6 +173,20 @@ export const easyUpstreamAPI = {
 
   async apply(input: EasyUpstreamInput): Promise<EasyUpstreamResult> {
     const res = await apiClient.post('/admin/easy-upstream/apply', input)
+    return res.data?.data ?? res.data
+  },
+
+  async onboard(input: EasyUpstreamOnboardInput): Promise<EasyUpstreamOnboardResult> {
+    const res = await apiClient.post('/admin/easy-upstream/onboard', input, { timeout: 120000 })
+    return res.data?.data ?? res.data
+  },
+
+  async confirm(upstreamId: string, smokeTest = false): Promise<EasyUpstreamConfirmResult> {
+    const res = await apiClient.post(
+      '/admin/easy-upstream/confirm',
+      { upstream_id: upstreamId, smoke_test: smokeTest },
+      { timeout: 600000 }
+    )
     return res.data?.data ?? res.data
   },
 }

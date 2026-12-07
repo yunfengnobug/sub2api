@@ -1,0 +1,163 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"time"
+)
+
+const upstreamSyncSchedulerLockKey = "upstream-sync-scheduler"
+
+// StartScheduler 按档案里的 daily / hourly 跑同步。
+//
+// 多实例时用数据库咨询锁，拿不到锁的进程本轮直接跳过。
+func (s *UpstreamSyncService) StartScheduler() {
+	if s == nil {
+		return
+	}
+	go func() {
+		timer := time.NewTimer(time.Minute)
+		defer timer.Stop()
+		ticker := time.NewTicker(10 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-timer.C:
+				s.runScheduledSync(context.Background())
+			case <-ticker.C:
+				s.runScheduledSync(context.Background())
+			}
+		}
+	}()
+}
+
+func (s *UpstreamSyncService) runScheduledSync(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	if s.db != nil {
+		release, ok := tryAcquireDBAdvisoryLock(ctx, s.db, hashAdvisoryLockID(upstreamSyncSchedulerLockKey))
+		if !ok {
+			return
+		}
+		defer release()
+	}
+	configs, err := s.loadUpstreams(ctx)
+	if err != nil {
+		return
+	}
+	status := s.loadUpstreamStatus(ctx)
+	now := time.Now()
+	for _, cfg := range filterConfiguredUpstreams(configs) {
+		if cfg == nil || cfg.SyncMode == UpstreamSyncModeManual || cfg.SyncMode == "" {
+			continue
+		}
+		var last, next *time.Time
+		if status != nil && status.Upstreams != nil && status.Upstreams[cfg.ID] != nil {
+			last = status.Upstreams[cfg.ID].LastSyncAt
+			next = status.Upstreams[cfg.ID].NextRunAt
+		}
+		if !upstreamSyncDue(cfg.SyncMode, last, next, now) {
+			continue
+		}
+		s.syncUpstreamOnSchedule(ctx, cfg, now)
+	}
+}
+
+func (s *UpstreamSyncService) syncUpstreamOnSchedule(ctx context.Context, cfg *UpstreamSyncConfig, now time.Time) {
+	next := nextUpstreamSyncRun(cfg.SyncMode, now)
+	plan, err := s.Preview(ctx, cfg.ID)
+	if err != nil {
+		ok := false
+		retry := now.Add(10 * time.Minute)
+		s.rememberUpstreamStatus(ctx, cfg.ID, &UpstreamSyncUpstreamStatus{
+			AuthOK:    &ok,
+			LastError: err.Error(),
+			NextRunAt: &retry,
+		})
+		return
+	}
+	req, safe, manual := buildSafeAutoApply(plan)
+	if cfg.AutoApply && (len(req.Groups) > 0 || len(req.Accounts) > 0) {
+		if _, err := s.Apply(ctx, req); err != nil {
+			ok := false
+			s.rememberUpstreamStatus(ctx, cfg.ID, &UpstreamSyncUpstreamStatus{
+				AuthOK:        &ok,
+				LastError:     err.Error(),
+				PendingSafe:   safe,
+				PendingManual: manual,
+				LastSyncAt:    &now,
+				NextRunAt:     &next,
+			})
+			return
+		}
+	}
+	ok := true
+	s.rememberUpstreamStatus(ctx, cfg.ID, &UpstreamSyncUpstreamStatus{
+		AuthOK:        &ok,
+		LastError:     "",
+		PricingSource: plan.Upstream.PricingSource,
+		PlazaEnabled:  boolPtr(plan.Upstream.PlazaEnabled),
+		PendingSafe:   safe,
+		PendingManual: manual,
+		LastSyncAt:    &now,
+		NextRunAt:     &next,
+	})
+}
+
+// ApplySafe 只写入安全差异，新建分组、停用和文案仍留在预览里。
+func (s *UpstreamSyncService) ApplySafe(ctx context.Context, upstreamID string) (*UpstreamSyncApplyResult, error) {
+	plan, err := s.Preview(ctx, upstreamID)
+	if err != nil {
+		return nil, err
+	}
+	req, _, _ := buildSafeAutoApply(plan)
+	if len(req.Groups) == 0 && len(req.Accounts) == 0 {
+		return &UpstreamSyncApplyResult{Groups: []UpstreamSyncApplyOutcome{}, Accounts: []UpstreamSyncApplyOutcome{}}, nil
+	}
+	return s.Apply(ctx, req)
+}
+
+func upstreamSyncDue(mode string, _, next *time.Time, now time.Time) bool {
+	switch mode {
+	case UpstreamSyncModeDaily, UpstreamSyncModeHourly:
+	default:
+		return false
+	}
+	if next != nil && now.Before(*next) {
+		return false
+	}
+	return true
+}
+
+func nextUpstreamSyncRun(mode string, now time.Time) time.Time {
+	switch mode {
+	case UpstreamSyncModeHourly:
+		return now.Add(time.Hour).Truncate(time.Hour)
+	case UpstreamSyncModeDaily:
+		next := time.Date(now.Year(), now.Month(), now.Day(), 3, 0, 0, 0, now.Location())
+		if !next.After(now) {
+			next = next.AddDate(0, 0, 1)
+		}
+		return next
+	default:
+		return time.Time{}
+	}
+}
+
+func (s *UpstreamSyncService) loadUpstreamStatus(ctx context.Context) *UpstreamSyncStatus {
+	status := &UpstreamSyncStatus{Upstreams: map[string]*UpstreamSyncUpstreamStatus{}}
+	if s == nil || s.settings == nil {
+		return status
+	}
+	setting, err := s.settings.Get(ctx, UpstreamSyncStatusSettingKey)
+	if err != nil || setting == nil || strings.TrimSpace(setting.Value) == "" {
+		return status
+	}
+	_ = json.Unmarshal([]byte(setting.Value), status)
+	if status.Upstreams == nil {
+		status.Upstreams = map[string]*UpstreamSyncUpstreamStatus{}
+	}
+	return status
+}

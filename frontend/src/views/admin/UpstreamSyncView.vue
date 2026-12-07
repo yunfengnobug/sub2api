@@ -84,10 +84,13 @@
             <label class="mb-1 block text-sm text-gray-600 dark:text-gray-300">
               {{ t('admin.upstreamSync.config.markup') }}
             </label>
-            <input v-model.number="configForm.markup" type="number" step="0.01" min="1.01" class="input w-full" />
+            <input v-model.number="configForm.markup" type="number" step="0.01" min="1" class="input w-full" />
             <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
               {{ t('admin.upstreamSync.config.markupHint') }}
             </p>
+            <button class="btn btn-secondary mt-2" :disabled="recalculating" @click="handleRecalculate">
+              {{ recalculating ? t('admin.upstreamSync.config.recalculating') : t('admin.upstreamSync.config.recalculate') }}
+            </button>
           </div>
         </div>
         <div class="mt-4 flex flex-wrap items-center gap-2">
@@ -108,6 +111,35 @@
             </template>
           </span>
         </div>
+      </section>
+
+      <section class="card p-5">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 class="text-base font-medium text-gray-900 dark:text-white">
+              {{ t('admin.upstreamSync.config.linksTitle') }}
+            </h2>
+            <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+              {{ t('admin.upstreamSync.config.linksHint') }}
+            </p>
+          </div>
+          <button class="btn btn-secondary" :disabled="backfilling" @click="handleBackfill">
+            {{ backfilling ? t('admin.upstreamSync.config.backfilling') : t('admin.upstreamSync.config.backfill') }}
+          </button>
+        </div>
+        <p v-if="!links.length" class="mt-3 text-sm text-gray-500 dark:text-gray-400">
+          {{ t('admin.upstreamSync.config.noLinks') }}
+        </p>
+        <ul v-else class="mt-3 space-y-1 text-sm text-gray-700 dark:text-gray-300">
+          <li v-for="link in links" :key="link.upstream_id + ':' + link.local_group_id">
+            [{{ link.prefix }}]
+            <span v-if="link.admin_label">{{ link.admin_label }} · </span>
+            {{ link.local_group_name || '#' + link.local_group_id }}
+            <span v-if="!link.has_prefix" class="text-amber-700 dark:text-amber-300">
+              · {{ t('admin.upstreamSync.config.missingPrefix') }}
+            </span>
+          </li>
+        </ul>
       </section>
 
       <!-- 同步操作 -->
@@ -144,11 +176,25 @@
             <button class="btn btn-secondary" :disabled="applying" @click="runSync('plaza')">
               {{ t('admin.upstreamSync.actions.refreshPlaza') }}
             </button>
+            <button class="btn btn-secondary" :disabled="applying" @click="handleApplySafe">
+              {{ applying ? t('admin.upstreamSync.actions.applyingSafe') : t('admin.upstreamSync.actions.applySafe') }}
+            </button>
             <button class="btn btn-primary" :disabled="applying" @click="runSync('all')">
               {{ applying ? t('admin.upstreamSync.actions.applying') : t('admin.upstreamSync.actions.syncAll') }}
             </button>
           </div>
         </div>
+
+        <p v-if="currentUpstream" class="mt-3 text-sm text-gray-600 dark:text-gray-300">
+          {{
+            t('admin.upstreamSync.config.statusLine', {
+              last: currentUpstream.last_sync_at || '—',
+              next: currentUpstream.next_run_at || '—',
+              safe: currentUpstream.pending_safe || 0,
+              manual: currentUpstream.pending_manual || 0
+            })
+          }}
+        </p>
 
         <div v-if="plan" class="mt-4 rounded-lg bg-gray-50 p-3 text-sm dark:bg-dark-700">
           <span>[{{ plan.prefix }}] {{ plan.upstream.name || plan.upstream.base_url }}</span>
@@ -538,6 +584,7 @@ import upstreamSyncAPI, {
   type UpstreamSyncApplyResult,
   type UpstreamSyncConfigView,
   type UpstreamSyncGroupItem,
+  type UpstreamSyncLinkView,
   type UpstreamSyncPlan,
   type UpstreamSyncTestResult
 } from '@/api/admin/upstreamSync'
@@ -577,6 +624,9 @@ const configForm = reactive({
   markup: 1.5
 })
 const savingConfig = ref(false)
+const recalculating = ref(false)
+const backfilling = ref(false)
+const links = ref<UpstreamSyncLinkView[]>([])
 const deletingUpstream = ref(false)
 const testing = ref(false)
 const testResult = ref<UpstreamSyncTestResult | null>(null)
@@ -693,11 +743,36 @@ function fillConfigForm() {
   configForm.password = ''
 }
 
+async function loadLinks() {
+  try {
+    links.value = await upstreamSyncAPI.listLinks(selectedUpstreamId.value || undefined)
+  } catch {
+    links.value = []
+  }
+}
+
 function onSelectUpstream() {
   fillConfigForm()
   plan.value = null
   applyResult.value = null
   testResult.value = null
+  void loadLinks()
+}
+
+async function handleBackfill() {
+  backfilling.value = true
+  try {
+    const result = await upstreamSyncAPI.backfillPrefixes(selectedUpstreamId.value || undefined)
+    const failed = result.filter((item) => item.status === 'failed' || item.status === 'skipped')
+    if (failed.length) {
+      appStore.showError(failed.map((item) => item.message || item.status).join('；'))
+    }
+    await loadLinks()
+  } catch (error: any) {
+    appStore.showError(error?.message || t('admin.upstreamSync.result.failed'))
+  } finally {
+    backfilling.value = false
+  }
 }
 
 function startNewUpstream() {
@@ -835,6 +910,19 @@ function onGroupActionChange(item: UpstreamSyncGroupItem) {
   }
 }
 
+async function handleRecalculate() {
+  recalculating.value = true
+  try {
+    const data = await upstreamSyncAPI.recalculate(selectedUpstreamId.value || undefined, configForm.markup)
+    plan.value = data
+    seedDecisions(data)
+  } catch (error: any) {
+    appStore.showError(error?.message || t('admin.upstreamSync.plan.loadFailed'))
+  } finally {
+    recalculating.value = false
+  }
+}
+
 async function loadPlan() {
   loadingPlan.value = true
   try {
@@ -894,6 +982,19 @@ function pendingTextItems(scope: Scope): UpstreamSyncGroupItem[] {
     if (!needsTextConfirm(item)) return false
     return item.text.needs_confirm && !decision.confirmText
   })
+}
+
+async function handleApplySafe() {
+  applying.value = true
+  try {
+    applyResult.value = await upstreamSyncAPI.applySafe(selectedUpstreamId.value || undefined)
+    await loadUpstreams()
+    await loadLinks()
+  } catch (error: any) {
+    appStore.showError(error?.message || t('admin.upstreamSync.result.failed'))
+  } finally {
+    applying.value = false
+  }
 }
 
 async function runSync(scope: Scope) {
@@ -978,6 +1079,6 @@ async function applyScope(scope: Scope) {
 }
 
 onMounted(() => {
-  void loadUpstreams()
+  void loadUpstreams().then(() => loadLinks())
 })
 </script>

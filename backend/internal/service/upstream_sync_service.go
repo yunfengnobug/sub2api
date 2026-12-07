@@ -54,7 +54,7 @@ func NewUpstreamSyncService(
 	channelRepo ChannelRepository,
 	db *sql.DB,
 ) *UpstreamSyncService {
-	return &UpstreamSyncService{
+	svc := &UpstreamSyncService{
 		settings:    settings,
 		encryptor:   encryptor,
 		admin:       admin,
@@ -62,6 +62,8 @@ func NewUpstreamSyncService(
 		channelRepo: channelRepo,
 		db:          db,
 	}
+	svc.StartScheduler()
+	return svc
 }
 
 // --- 上游 / 本地快照 ---
@@ -156,11 +158,13 @@ type upstreamSyncBundle struct {
 }
 
 type upstreamSyncUpstream struct {
-	BaseURL string
-	User    UpstreamSyncUser
-	Keys    []UpstreamSyncKey
-	Bundles []*upstreamSyncBundle
-	byID    map[int64]*upstreamSyncBundle
+	BaseURL       string
+	User          UpstreamSyncUser
+	Keys          []UpstreamSyncKey
+	Bundles       []*upstreamSyncBundle
+	byID          map[int64]*upstreamSyncBundle
+	PlazaEnabled  bool
+	PricingSource string
 }
 
 type upstreamSyncLocal struct {
@@ -178,85 +182,29 @@ type upstreamSyncLocal struct {
 }
 
 func (s *UpstreamSyncService) fetchUpstream(ctx context.Context, cfg *UpstreamSyncConfig) (*upstreamSyncUpstream, error) {
-	if strings.TrimSpace(cfg.BaseURL) == "" || strings.TrimSpace(cfg.Email) == "" {
-		return nil, infraerrors.BadRequest("UPSTREAM_SYNC_NOT_CONFIGURED", "请先在上游同步页面填写上游地址与账号")
+	if strings.TrimSpace(cfg.BaseURL) == "" {
+		return nil, infraerrors.BadRequest("UPSTREAM_SYNC_NOT_CONFIGURED", "请先填写上游站点地址")
 	}
-	password, err := s.decryptPassword(cfg)
-	if err != nil {
-		return nil, err
+	if strings.TrimSpace(cfg.Email) == "" && len(cfg.APIKeys) == 0 {
+		return nil, infraerrors.BadRequest("UPSTREAM_SYNC_NOT_CONFIGURED", "请先填写上游登录账号，或至少一把 API Key")
 	}
 
 	client := newUpstreamSyncClient(cfg.BaseURL)
-	token, user, err := client.login(ctx, cfg.Email, password)
+	up, err := s.discoverUpstream(ctx, client, cfg)
 	if err != nil {
+		s.rememberUpstreamStatus(ctx, cfg.ID, &UpstreamSyncUpstreamStatus{
+			AuthOK:    boolPtr(false),
+			LastError: err.Error(),
+			UpdatedAt: time.Now(),
+		})
 		return nil, err
 	}
-	keys, err := client.listKeys(ctx, token)
-	if err != nil {
-		return nil, err
-	}
-	plaza, err := client.fetchPlaza(ctx, token)
-	if err != nil {
-		return nil, err
-	}
-
-	up := &upstreamSyncUpstream{
-		BaseURL: cfg.BaseURL,
-		User:    *user,
-		Keys:    keys,
-		byID:    map[int64]*upstreamSyncBundle{},
-	}
-
-	plazaByID := make(map[int64]UpstreamSyncPlazaGroup, len(plaza.Groups))
-	for _, g := range plaza.Groups {
-		plazaByID[g.ID] = g
-	}
-
-	// 只同步「我们持有 key 的上游分组」：广场上其余分组我们无权使用。
-	for _, k := range keys {
-		groupID := k.GroupID
-		if k.Group != nil && k.Group.ID > 0 {
-			groupID = k.Group.ID
-		}
-		if groupID <= 0 {
-			continue
-		}
-		bundle := up.byID[groupID]
-		if bundle == nil {
-			group := UpstreamSyncGroup{ID: groupID}
-			if k.Group != nil {
-				group = *k.Group
-				group.ID = groupID
-			}
-			if pg, ok := plazaByID[groupID]; ok {
-				if group.Name == "" {
-					group.Name = pg.Name
-				}
-				if group.Description == "" {
-					group.Description = pg.Description
-				}
-				if group.Platform == "" {
-					group.Platform = pg.Platform
-				}
-				if group.RateMultiplier == 0 {
-					group.RateMultiplier = pg.RateMultiplier
-				}
-				if group.SubscriptionType == "" {
-					group.SubscriptionType = pg.SubscriptionType
-				}
-				group.LongContextPricingEnabled = pg.LongContextPricingEnabled
-				bundle = &upstreamSyncBundle{Group: group, Models: pg.Models}
-			} else {
-				bundle = &upstreamSyncBundle{Group: group}
-			}
-			up.byID[groupID] = bundle
-			up.Bundles = append(up.Bundles, bundle)
-		}
-		bundle.Keys = append(bundle.Keys, k)
-	}
-
-	sort.SliceStable(up.Bundles, func(i, j int) bool {
-		return up.Bundles[i].Group.ID < up.Bundles[j].Group.ID
+	s.rememberUpstreamStatus(ctx, cfg.ID, &UpstreamSyncUpstreamStatus{
+		PlazaEnabled:             boolPtr(up.PlazaEnabled),
+		AvailableChannelsEnabled: boolPtr(up.PricingSource == upstreamSyncPricingChannels),
+		AuthOK:                   boolPtr(true),
+		PricingSource:            up.PricingSource,
+		UpdatedAt:                time.Now(),
 	})
 	return up, nil
 }
@@ -353,6 +301,24 @@ func (s *UpstreamSyncService) Preview(ctx context.Context, upstreamID string) (*
 	if err != nil {
 		return nil, err
 	}
+	return s.previewWithConfig(ctx, cfg)
+}
+
+// Recalculate 用一份尚未保存的加价倍率重新预览，不改已保存的配置。
+func (s *UpstreamSyncService) Recalculate(ctx context.Context, upstreamID string, markup float64) (*UpstreamSyncPlan, error) {
+	if err := validateUpstreamSyncMarkup(markup); err != nil {
+		return nil, err
+	}
+	cfg, err := s.resolveUpstream(ctx, upstreamID)
+	if err != nil {
+		return nil, err
+	}
+	cloned := *cfg
+	cloned.Markup = markup
+	return s.previewWithConfig(ctx, &cloned)
+}
+
+func (s *UpstreamSyncService) previewWithConfig(ctx context.Context, cfg *UpstreamSyncConfig) (*UpstreamSyncPlan, error) {
 	up, err := s.fetchUpstream(ctx, cfg)
 	if err != nil {
 		return nil, err
@@ -369,13 +335,15 @@ func (s *UpstreamSyncService) Preview(ctx context.Context, upstreamID string) (*
 		Prefix:      cfg.Prefix,
 		Markup:      cfg.Markup,
 		Upstream: UpstreamSyncUpstreamInfo{
-			ID:         cfg.ID,
-			Name:       cfg.Name,
-			Prefix:     cfg.Prefix,
-			BaseURL:    up.BaseURL,
-			User:       up.User,
-			KeyCount:   len(up.Keys),
-			GroupCount: len(up.Bundles),
+			ID:            cfg.ID,
+			Name:          cfg.Name,
+			Prefix:        cfg.Prefix,
+			BaseURL:       up.BaseURL,
+			User:          up.User,
+			KeyCount:      len(up.Keys),
+			GroupCount:    len(up.Bundles),
+			PlazaEnabled:  up.PlazaEnabled,
+			PricingSource: up.PricingSource,
 		},
 	}
 
@@ -455,6 +423,9 @@ func (s *UpstreamSyncService) Preview(ctx context.Context, upstreamID string) (*
 	plan.Plaza = buildPlazaPreview(plan, local)
 	plan.LocalGroups = buildLocalGroupRefs(local)
 	plan.Warnings = collectPlanWarnings(plan, up, local, cfg)
+	if up.PricingSource == upstreamSyncPricingPlaceholder {
+		plan.Warnings = append(plan.Warnings, "上游未开启模型广场，也没有可用渠道价。模型已列出，价格标为待核价，补价前不会写入渠道")
+	}
 	return plan, nil
 }
 
@@ -487,8 +458,8 @@ func buildGroupItem(
 	item := UpstreamSyncGroupItem{
 		UpstreamGroupID: bundle.Group.ID,
 		Upstream:        bundle.Group,
-		Markup:          cfg.Markup,
-		TargetRate:      roundRate(bundle.Group.RateMultiplier * cfg.Markup),
+		Markup:          upstreamSyncEffectiveMarkup(cfg, bundle.Group.Platform),
+		TargetRate:      upstreamSyncTargetRate(cfg, bundle.Group),
 		ModelCount:      len(bundle.Models),
 		KeyCount:        len(bundle.Keys),
 	}
@@ -798,7 +769,7 @@ func buildPricingItem(bundle *upstreamSyncBundle, local *upstreamSyncLocal, stat
 		if !ok {
 			continue
 		}
-		diffs := diffPricing(existing, *m.Pricing)
+		diffs := diffPricing(existing, upstreamSyncStoredPricing(cfg, m, bundle.Group.Platform))
 		if len(diffs) == 0 {
 			continue
 		}
@@ -940,11 +911,20 @@ func buildAccountItems(
 				To:    []int64{*item.TargetGroupID},
 			})
 		}
-		if base := strings.TrimSpace(matched.GetCredential("base_url")); base != "" {
+		if upstreamSyncEndpointDrift(matched.Credentials, cfg.BaseURL, matched.Platform) {
 			expected := upstreamSyncAccountBaseURL(cfg.BaseURL, matched.Platform)
-			if !strings.EqualFold(strings.TrimRight(base, "/"), expected) {
-				item.Warnings = append(item.Warnings, "账号 base_url 与当前上游地址不一致，同步时不会自动修改")
-			}
+			item.Changes = append(item.Changes, UpstreamSyncChange{
+				Field: "base_url",
+				From:  strings.TrimSpace(matched.GetCredential("base_url")),
+				To:    expected,
+			})
+		}
+		if link := state.Accounts[linkKey]; upstreamSyncKeyRotated(link, key.Key) {
+			item.Changes = append(item.Changes, UpstreamSyncChange{
+				Field: "api_key",
+				From:  "previous",
+				To:    "rotated",
+			})
 		}
 
 		switch {
@@ -1069,9 +1049,10 @@ func (s *UpstreamSyncService) GeneratePriceText(ctx context.Context, req *Upstre
 	if err != nil {
 		return nil, err
 	}
-	markup := cfg.Markup
-	if req.Markup != nil && *req.Markup >= UpstreamSyncMinMarkup && *req.Markup <= UpstreamSyncMaxMarkup {
-		markup = *req.Markup
+	if req.Markup != nil {
+		if err := validateUpstreamSyncMarkup(*req.Markup); err != nil {
+			return nil, err
+		}
 	}
 	up, err := s.fetchUpstream(ctx, cfg)
 	if err != nil {
@@ -1080,6 +1061,10 @@ func (s *UpstreamSyncService) GeneratePriceText(ctx context.Context, req *Upstre
 	bundle := up.byID[req.UpstreamGroupID]
 	if bundle == nil {
 		return nil, infraerrors.BadRequest("UPSTREAM_SYNC_GROUP_NOT_FOUND", "上游不存在该分组")
+	}
+	markup := upstreamSyncEffectiveMarkup(cfg, bundle.Group.Platform)
+	if req.Markup != nil {
+		markup = *req.Markup
 	}
 	return &UpstreamSyncPriceTextResponse{
 		Description: upstreamSyncPriceText(bundle.Models, roundRate(bundle.Group.RateMultiplier*markup)),
@@ -1546,14 +1531,14 @@ func (s *UpstreamSyncService) applyGroupDecision(
 			outcome.Message = fmt.Sprintf("本地已存在同名分组「%s」（ID %d），请改名后再同步", dup.Name, dup.ID)
 			return outcome
 		}
-		targetRate := roundRate(bundle.Group.RateMultiplier * cfg.Markup)
+		targetRate := upstreamSyncTargetRate(cfg, bundle.Group)
 		if dryRun {
 			outcome.Status = "applied"
 			outcome.Message = fmt.Sprintf("演练：将新建分组「%s」（倍率 %.4f，%d 个模型）", name, targetRate, len(bundle.Models))
 			return outcome
 		}
 
-		input := buildCreateGroupInput(bundle, name, decision.Description, targetRate, cfg.Markup, decision.IsExclusive)
+		input := buildCreateGroupInput(bundle, name, decision.Description, targetRate, upstreamSyncEffectiveMarkup(cfg, bundle.Group.Platform), decision.IsExclusive)
 		group, err := s.admin.CreateGroup(ctx, input)
 		if err != nil {
 			outcome.Status = "failed"
@@ -1561,7 +1546,7 @@ func (s *UpstreamSyncService) applyGroupDecision(
 			return outcome
 		}
 
-		channel, err := s.syncChannel(ctx, group, bundle, name, decision.Description, nil, true, true)
+		channel, err := s.syncChannel(ctx, cfg, group, bundle, name, decision.Description, nil, true, true)
 		if err != nil {
 			outcome.Status = "failed"
 			outcome.LocalID = &group.ID
@@ -1576,7 +1561,7 @@ func (s *UpstreamSyncService) applyGroupDecision(
 			LocalChannelID:   channel.ID,
 			UpstreamName:     bundle.Group.Name,
 			LastUpstreamRate: bundle.Group.RateMultiplier,
-			LastMarkup:       cfg.Markup,
+			LastMarkup:       upstreamSyncEffectiveMarkup(cfg, bundle.Group.Platform),
 			ModelCount:       len(bundle.Models),
 			UpdatedAt:        time.Now(),
 		}
@@ -1608,7 +1593,7 @@ func (s *UpstreamSyncService) applyGroupDecision(
 			outcome.Message = "本地分组不存在"
 			return outcome
 		}
-		targetRate := roundRate(bundle.Group.RateMultiplier * cfg.Markup)
+		targetRate := upstreamSyncTargetRate(cfg, bundle.Group)
 
 		// 把专属分组改成公开会让受限内容出现在模型广场，必须在弹窗里显式确认，
 		// 不能因为上游的 is_exclusive 为 false 就被静默放开。
@@ -1639,7 +1624,7 @@ func (s *UpstreamSyncService) applyGroupDecision(
 			return outcome
 		}
 
-		updateInput := buildUpdateGroupInput(bundle, group, targetRate, name, description, cfg.Markup, decision)
+		updateInput := buildUpdateGroupInput(bundle, group, targetRate, name, description, upstreamSyncEffectiveMarkup(cfg, bundle.Group.Platform), decision)
 		updated, err := s.admin.UpdateGroup(ctx, group.ID, updateInput)
 		if err != nil {
 			outcome.Status = "failed"
@@ -1650,7 +1635,7 @@ func (s *UpstreamSyncService) applyGroupDecision(
 		existingChannel := local.channelByGroup[group.ID]
 		channel := existingChannel
 		if decision.SyncModels || decision.SyncPricing || existingChannel == nil {
-			channel, err = s.syncChannel(ctx, updated, bundle, name, description, existingChannel, decision.SyncModels, decision.SyncPricing)
+			channel, err = s.syncChannel(ctx, cfg, updated, bundle, name, description, existingChannel, decision.SyncModels, decision.SyncPricing)
 			if err != nil {
 				outcome.Status = "failed"
 				outcome.LocalID = &group.ID
@@ -1672,7 +1657,7 @@ func (s *UpstreamSyncService) applyGroupDecision(
 		}
 		link.UpstreamName = bundle.Group.Name
 		link.LastUpstreamRate = bundle.Group.RateMultiplier
-		link.LastMarkup = cfg.Markup
+		link.LastMarkup = upstreamSyncEffectiveMarkup(cfg, bundle.Group.Platform)
 		link.ModelCount = len(bundle.Models)
 		link.MissingCount = 0
 		link.MissingSince = time.Time{}
@@ -1775,6 +1760,7 @@ func scaledIndependentRate(independent bool, upstreamRate, markup float64) *floa
 // syncChannel 写入或更新分组绑定的渠道定价（基准价 1:1 复制 + 限制模型）。
 func (s *UpstreamSyncService) syncChannel(
 	ctx context.Context,
+	cfg *UpstreamSyncConfig,
 	group *Group,
 	bundle *upstreamSyncBundle,
 	name, description string,
@@ -1787,7 +1773,7 @@ func (s *UpstreamSyncService) syncChannel(
 		if !upstreamSyncPricingUsable(m.Pricing) {
 			continue
 		}
-		upstreamPricing = append(upstreamPricing, normalizeUpstreamPricing(m, bundle.Group.Platform))
+		upstreamPricing = append(upstreamPricing, upstreamSyncStoredPricing(cfg, m, bundle.Group.Platform))
 	}
 
 	desired := upstreamPricing
@@ -2069,18 +2055,24 @@ func (s *UpstreamSyncService) applyAccountDecision(
 		if name == "" {
 			name = "key-" + strconv.FormatInt(key.ID, 10)
 		}
+		creds := map[string]any{
+			"api_key": key.Key,
+			// 上游站点前置 Cloudflare，无 User-Agent 的请求会被 error code 1010 拦截；
+			// api_key 账号不走 Claude Code 指纹分支，不会自动补 UA，必须显式覆写。
+			"header_override_enabled": true,
+			"header_overrides":        map[string]any{"user-agent": upstreamSyncAccountUserAgent(platform)},
+		}
+		creds, _, endpointOK := applyUpstreamSyncEndpoint(creds, cfg.BaseURL, platform)
+		if !endpointOK {
+			outcome.Status = "failed"
+			outcome.Message = "无法为平台 " + upstreamSyncPlatformLabel(platform) + " 生成上游地址"
+			return outcome
+		}
 		account, err := s.admin.CreateAccount(ctx, &CreateAccountInput{
-			Name:     name,
-			Platform: platform,
-			Type:     AccountTypeAPIKey,
-			Credentials: map[string]any{
-				"api_key":  key.Key,
-				"base_url": upstreamSyncAccountBaseURL(cfg.BaseURL, platform),
-				// 上游站点前置 Cloudflare，无 User-Agent 的请求会被 error code 1010 拦截；
-				// api_key 账号不走 Claude Code 指纹分支，不会自动补 UA，必须显式覆写。
-				"header_override_enabled": true,
-				"header_overrides":        map[string]any{"user-agent": upstreamSyncAccountUserAgent(platform)},
-			},
+			Name:        name,
+			Platform:    platform,
+			Type:        AccountTypeAPIKey,
+			Credentials: creds,
 			Extra: map[string]any{
 				UpstreamSyncAccountKeyIDExtraKey:      key.ID,
 				UpstreamSyncAccountUpstreamIDExtraKey: cfg.ID,
@@ -2144,7 +2136,22 @@ func (s *UpstreamSyncService) applyAccountDecision(
 			groupIDs := []int64{groupID}
 			input.GroupIDs = &groupIDs
 		}
-		if input.Name == "" && input.GroupIDs == nil {
+		if upstreamSyncEndpointDrift(account.Credentials, cfg.BaseURL, account.Platform) {
+			if creds, ok := upstreamSyncCredentialsWithEndpoint(account.Credentials, cfg.BaseURL, account.Platform); ok {
+				input.Credentials = creds
+			}
+		}
+		if upstreamSyncKeyRotated(state.Accounts[linkKey], key.Key) {
+			if len(input.Credentials) == 0 {
+				if creds, ok := upstreamSyncCredentialsWithEndpoint(account.Credentials, cfg.BaseURL, account.Platform); ok {
+					input.Credentials = creds
+				} else {
+					input.Credentials = copyNonSensitiveCredentials(account.Credentials)
+				}
+			}
+			input.Credentials["api_key"] = key.Key
+		}
+		if input.Name == "" && input.GroupIDs == nil && len(input.Credentials) == 0 {
 			outcome.Status = "skipped"
 			outcome.LocalID = &account.ID
 			outcome.Message = "无需更新"

@@ -146,8 +146,12 @@ func registerUpstreamSyncRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		upstreamSync.DELETE("/config/:id", h.Admin.UpstreamSync.DeleteUpstream)
 		upstreamSync.POST("/test", h.Admin.UpstreamSync.TestConnection)
 		upstreamSync.GET("/state", h.Admin.UpstreamSync.GetState)
+		upstreamSync.GET("/links", h.Admin.UpstreamSync.ListLinks)
+		upstreamSync.POST("/backfill-prefix", h.Admin.UpstreamSync.BackfillPrefixes)
 		upstreamSync.POST("/preview", h.Admin.UpstreamSync.Preview)
+		upstreamSync.POST("/recalculate", h.Admin.UpstreamSync.Recalculate)
 		upstreamSync.POST("/apply", h.Admin.UpstreamSync.Apply)
+		upstreamSync.POST("/apply-safe", h.Admin.UpstreamSync.ApplySafe)
 		upstreamSync.POST("/price-text", h.Admin.UpstreamSync.GeneratePriceText)
 	}
 
@@ -157,6 +161,8 @@ func registerUpstreamSyncRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		easyUpstream.GET("/platforms", h.Admin.EasyUpstream.Platforms)
 		easyUpstream.POST("/preview", h.Admin.EasyUpstream.Preview)
 		easyUpstream.POST("/apply", h.Admin.EasyUpstream.Apply)
+		easyUpstream.POST("/onboard", h.Admin.EasyUpstream.Onboard)
+		easyUpstream.POST("/confirm", h.Admin.EasyUpstream.Confirm)
 	}
 }
 
