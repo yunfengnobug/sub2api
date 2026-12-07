@@ -514,6 +514,7 @@ func buildGroupItem(
 		}
 		return item
 	}
+	item.PlatformVerified = profile.Verified
 	if !profile.Verified {
 		item.Warnings = append(item.Warnings, fmt.Sprintf(
 			"%s 平台的转发参数尚未在生产实测，建议同步时开启冒烟验证",

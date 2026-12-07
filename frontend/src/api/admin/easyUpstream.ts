@@ -114,6 +114,8 @@ export interface EasyUpstreamOnboardGroup {
   model_count: number
   target_rate: number
   warnings?: string[]
+  platform_verified?: boolean
+  upstream?: { platform?: string }
   text: {
     suggested_name: string
     current_name: string

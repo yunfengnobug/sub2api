@@ -310,6 +310,22 @@ func TestBuildGroupItemWarnsOnUnverifiedPlatform(t *testing.T) {
 	if !strings.Contains(joined, "尚未在生产实测") {
 		t.Fatalf("未实测平台应给出告警: %+v", item.Warnings)
 	}
+	if item.PlatformVerified {
+		t.Fatal("未实测平台不能标记为已验证")
+	}
+}
+
+func TestInferredPlatformsStayUnverified(t *testing.T) {
+	openai, ok := upstreamSyncPlatformProfileFor(PlatformOpenAI)
+	if !ok || !openai.Verified || openai.BaseURLSuffix != "/v1" {
+		t.Fatalf("OpenAI 应保持已验证且路径后缀为 /v1: %+v", openai)
+	}
+	for _, platform := range []string{PlatformGemini, PlatformKimi, PlatformZhipu, PlatformDeepseek, PlatformMiniMax, PlatformGrok} {
+		profile, found := upstreamSyncPlatformProfileFor(platform)
+		if !found || profile.Verified {
+			t.Fatalf("%s 没有生产实测证据，不能标成已验证", platform)
+		}
+	}
 }
 
 // 定价缺失的模型绝不能写进渠道：0 价等于免费送。

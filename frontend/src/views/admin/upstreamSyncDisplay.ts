@@ -26,6 +26,18 @@ export function preferredGroupClaim(candidates?: GroupClaimCandidate[] | null): 
   return candidates[0]
 }
 
+export function unverifiedPlatformNames(
+  groups?: Array<{ action?: string; platform_verified?: boolean; upstream?: { platform?: string } }> | null
+): string[] {
+  const names = new Set<string>()
+  for (const group of groups || []) {
+    if (group.action === 'unsupported' || group.platform_verified !== false) continue
+    const platform = (group.upstream?.platform || '').trim()
+    if (platform) names.add(platform)
+  }
+  return [...names]
+}
+
 export function mappedGroupShowsPrefixBadge(link: MappedGroupLinkDisplay): boolean {
   const prefix = (link.prefix ?? '').trim()
   if (!prefix) return false

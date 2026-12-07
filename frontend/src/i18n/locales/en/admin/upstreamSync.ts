@@ -71,6 +71,10 @@ export default {
       pendingTextLine: 'Copy still waiting for confirmation: {count}',
       manualRemaining: '{count} item(s) still need a person (new groups, disables, removed models, or new accounts)',
       pricePolicy: 'Rates and list prices are written automatically. Names and descriptions stay as they are until the copy is confirmed.',
+      unverifiedPlatforms:
+        'These platforms were inferred from the protocol and are not production-verified: {platforms}. Sync can continue, and the existing API path suffix stays as it is. Do not treat them as verified.',
+      unverifiedAck: 'I understand these platforms are not production-verified and still want to enable sync',
+      unverifiedAckRequired: 'Confirm the platforms that are not production-verified before enabling a schedule or automatic apply',
       lastError: 'Latest error',
       failureNotice: 'Scheduled sync failed {count} times in a row. {error}'
     },

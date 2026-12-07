@@ -65,6 +65,10 @@ export default {
       pendingTextLine: '仍待确认文案 {count} 项',
       manualRemaining: '另有 {count} 项需人工处理（新建、停用、下线模型或新账号）',
       pricePolicy: '倍率和标价会自动写入；名称和描述保持原样，直到确认文案。',
+      unverifiedPlatforms:
+        '这些平台的转发参数按协议推断，还没有生产实测：{platforms}。同步可以继续，接口路径后缀保持原样。不要把它们当成已经验证。',
+      unverifiedAck: '我了解这些平台尚未生产实测，仍要开启同步',
+      unverifiedAckRequired: '请先确认尚未生产实测的平台，再开启定时同步或自动应用',
       lastError: '最近一次错误',
       failureNotice: '定时同步已连续失败 {count} 次。{error}'
     },

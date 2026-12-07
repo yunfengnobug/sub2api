@@ -139,6 +139,7 @@ export interface UpstreamSyncGroupItem {
   text: UpstreamSyncText
   impact?: UpstreamSyncGroupImpact
   warnings?: string[]
+  platform_verified?: boolean
 }
 
 export interface UpstreamSyncAccountItem {

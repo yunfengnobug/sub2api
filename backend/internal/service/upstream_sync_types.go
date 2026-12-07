@@ -303,22 +303,23 @@ type UpstreamSyncGroupImpact struct {
 
 // UpstreamSyncGroupItem 分组维度的差异条目。
 type UpstreamSyncGroupItem struct {
-	UpstreamGroupID int64                    `json:"upstream_group_id"`
-	Action          string                   `json:"action"` // create / update / unchanged / unmapped / disable / delete / unsupported
-	Upstream        UpstreamSyncGroup        `json:"upstream"`
-	Markup          float64                  `json:"markup"`
-	TargetRate      float64                  `json:"target_rate"`
-	CurrentRate     *float64                 `json:"current_rate"`
-	LocalGroupID    *int64                   `json:"local_group_id"`
-	LocalChannelID  *int64                   `json:"local_channel_id"`
-	IsExclusive     bool                     `json:"is_exclusive"`
-	ModelCount      int                      `json:"model_count"`
-	KeyCount        int                      `json:"key_count"`
-	Changes         []UpstreamSyncChange     `json:"changes"`
-	Candidates      []UpstreamSyncCandidate  `json:"candidates,omitempty"`
-	Text            UpstreamSyncText         `json:"text"`
-	Impact          *UpstreamSyncGroupImpact `json:"impact,omitempty"`
-	Warnings        []string                 `json:"warnings,omitempty"`
+	UpstreamGroupID  int64                    `json:"upstream_group_id"`
+	Action           string                   `json:"action"` // create / update / unchanged / unmapped / disable / delete / unsupported
+	Upstream         UpstreamSyncGroup        `json:"upstream"`
+	Markup           float64                  `json:"markup"`
+	TargetRate       float64                  `json:"target_rate"`
+	CurrentRate      *float64                 `json:"current_rate"`
+	LocalGroupID     *int64                   `json:"local_group_id"`
+	LocalChannelID   *int64                   `json:"local_channel_id"`
+	IsExclusive      bool                     `json:"is_exclusive"`
+	ModelCount       int                      `json:"model_count"`
+	KeyCount         int                      `json:"key_count"`
+	Changes          []UpstreamSyncChange     `json:"changes"`
+	Candidates       []UpstreamSyncCandidate  `json:"candidates,omitempty"`
+	Text             UpstreamSyncText         `json:"text"`
+	Impact           *UpstreamSyncGroupImpact `json:"impact,omitempty"`
+	Warnings         []string                 `json:"warnings,omitempty"`
+	PlatformVerified bool                     `json:"platform_verified"`
 }
 
 // UpstreamSyncAccountItem 账号（上游 key）维度的差异条目。

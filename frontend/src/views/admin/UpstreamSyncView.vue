@@ -173,6 +173,16 @@
             <input v-model="configForm.auto_apply" type="checkbox" />
             {{ t('admin.upstreamSync.config.autoApply') }}
           </label>
+          <div
+            v-if="unverifiedPlatforms.length && enablingScheduledSync"
+            class="md:col-span-2 rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-800 dark:border-red-700 dark:bg-red-950/40 dark:text-red-100"
+          >
+            <p>{{ t('admin.upstreamSync.config.unverifiedPlatforms', { platforms: unverifiedPlatforms.join('、') }) }}</p>
+            <label class="mt-2 flex items-center gap-2">
+              <input v-model="unverifiedAck" type="checkbox" />
+              {{ t('admin.upstreamSync.config.unverifiedAck') }}
+            </label>
+          </div>
         </div>
         <div class="mt-4 flex flex-wrap items-center gap-2">
           <button class="btn btn-primary" :disabled="savingConfig" @click="handleSaveUpstream">
@@ -846,7 +856,7 @@ import upstreamSyncAPI, {
   type UpstreamSyncPlan,
   type UpstreamSyncTestResult
 } from '@/api/admin/upstreamSync'
-import { mappedGroupShowsPrefixBadge, preferredGroupClaim } from '@/views/admin/upstreamSyncDisplay'
+import { mappedGroupShowsPrefixBadge, preferredGroupClaim, unverifiedPlatformNames } from '@/views/admin/upstreamSyncDisplay'
 
 const { t } = useI18n()
 const appStore = useAppStore()
@@ -924,6 +934,12 @@ const testResult = ref<UpstreamSyncTestResult | null>(null)
 const smokeTest = ref(true)
 
 const plan = ref<UpstreamSyncPlan | null>(null)
+const unverifiedAck = ref(false)
+const unverifiedPlatforms = computed(() => unverifiedPlatformNames(plan.value?.groups))
+const enablingScheduledSync = computed(() => configForm.sync_mode !== 'manual' || configForm.auto_apply)
+watch([unverifiedPlatforms, () => configForm.sync_mode, () => configForm.auto_apply], () => {
+  unverifiedAck.value = false
+})
 const loadingPlan = ref(false)
 const applying = ref(false)
 const applyResult = ref<UpstreamSyncApplyResult | null>(null)
@@ -1246,6 +1262,10 @@ async function handleOnboarded(upstreamId: string) {
 }
 
 async function handleSaveUpstream() {
+  if (enablingScheduledSync.value && unverifiedPlatforms.value.length && !unverifiedAck.value) {
+    appStore.showError(t('admin.upstreamSync.config.unverifiedAckRequired'))
+    return
+  }
   savingConfig.value = true
   try {
     const apiKeys = listedAPIKeys(configForm.api_keys)

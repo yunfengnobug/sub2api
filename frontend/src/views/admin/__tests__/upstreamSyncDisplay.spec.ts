@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { mappedGroupShowsPrefixBadge, preferredGroupClaim } from '@/views/admin/upstreamSyncDisplay'
+import { mappedGroupShowsPrefixBadge, preferredGroupClaim, unverifiedPlatformNames } from '@/views/admin/upstreamSyncDisplay'
 
 describe('mapped group prefix badge', () => {
   it('omits the badge when the stored name already starts with the prefix', () => {
@@ -59,6 +59,17 @@ describe('mapped group prefix badge', () => {
         { local_group_id: 9, name: '乙', score: 0.88, high_confidence: true }
       ])
     ).toBeNull()
+  })
+
+  it('lists inferred platforms and skips verified or unsupported groups', () => {
+    expect(
+      unverifiedPlatformNames([
+        { action: 'update', platform_verified: false, upstream: { platform: 'kimi' } },
+        { action: 'update', platform_verified: true, upstream: { platform: 'openai' } },
+        { action: 'unsupported', platform_verified: false, upstream: { platform: 'unknown' } },
+        { action: 'update', platform_verified: false, upstream: { platform: 'kimi' } }
+      ])
+    ).toEqual(['kimi'])
   })
 
   it('does not unconditionally paint the prefix in front of the stored group name', () => {

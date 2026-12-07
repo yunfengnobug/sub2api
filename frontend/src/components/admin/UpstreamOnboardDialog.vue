@@ -120,6 +120,16 @@
           </template>
           <template v-else>{{ t('admin.upstreamSync.onboard.pricingPlaza') }}</template>
         </p>
+        <div
+          v-if="unverifiedPlatforms.length"
+          class="mt-3 rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-800 dark:border-red-700 dark:bg-red-950/40 dark:text-red-100"
+        >
+          <p>{{ t('admin.upstreamSync.config.unverifiedPlatforms', { platforms: unverifiedPlatforms.join('、') }) }}</p>
+          <label class="mt-2 flex items-center gap-2">
+            <input v-model="unverifiedAck" type="checkbox" />
+            {{ t('admin.upstreamSync.config.unverifiedAck') }}
+          </label>
+        </div>
         <ul v-if="plan.warnings?.length" class="mt-3 space-y-1 text-sm text-amber-700 dark:text-amber-300">
           <li v-for="(warning, i) in plan.warnings" :key="i">{{ warning }}</li>
         </ul>
@@ -153,7 +163,7 @@
           <button
             type="button"
             class="btn btn-primary"
-            :disabled="confirming || discovering || !upstreamId"
+            :disabled="confirming || discovering || !upstreamId || (unverifiedPlatforms.length > 0 && !unverifiedAck)"
             @click="handleConfirm"
           >
             {{ confirming ? t('admin.upstreamSync.onboard.confirming') : t('admin.upstreamSync.onboard.confirm') }}
@@ -186,13 +196,14 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import easyUpstreamAPI, {
   type EasyUpstreamConfirmResult,
   type EasyUpstreamOnboardResult
 } from '@/api/admin/easyUpstream'
+import { unverifiedPlatformNames } from '@/views/admin/upstreamSyncDisplay'
 
 const props = defineProps<{ show: boolean }>()
 const emit = defineEmits<{
@@ -227,6 +238,8 @@ const plan = ref<EasyUpstreamOnboardResult['plan'] | null>(null)
 const decisions = ref<EasyUpstreamOnboardResult['decisions'] | null>(null)
 const upstreamId = ref('')
 const result = ref<EasyUpstreamConfirmResult | null>(null)
+const unverifiedAck = ref(false)
+const unverifiedPlatforms = computed(() => unverifiedPlatformNames(plan.value?.groups))
 
 watch(
   () => props.show,
