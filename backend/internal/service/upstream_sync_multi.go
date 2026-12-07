@@ -307,10 +307,30 @@ func (s *UpstreamSyncService) ListUpstreams(ctx context.Context) ([]*UpstreamSyn
 		return nil, err
 	}
 	views := make([]*UpstreamSyncConfigView, 0, len(list))
+	status := s.loadUpstreamStatus(ctx)
 	for _, cfg := range list {
-		views = append(views, configView(cfg))
+		view := configView(cfg)
+		if cfg != nil && status != nil && status.Upstreams[cfg.ID] != nil {
+			applyUpstreamStatus(view, status.Upstreams[cfg.ID])
+		}
+		views = append(views, view)
 	}
 	return views, nil
+}
+
+func applyUpstreamStatus(view *UpstreamSyncConfigView, status *UpstreamSyncUpstreamStatus) {
+	if view == nil || status == nil {
+		return
+	}
+	view.PlazaEnabled = status.PlazaEnabled
+	view.AvailableChannelsEnabled = status.AvailableChannelsEnabled
+	view.AuthOK = status.AuthOK
+	view.LastError = status.LastError
+	view.PricingSource = status.PricingSource
+	view.LastSyncAt = status.LastSyncAt
+	view.NextRunAt = status.NextRunAt
+	view.PendingSafe = status.PendingSafe
+	view.PendingManual = status.PendingManual
 }
 
 // SaveUpstream 新增或更新一个上游配置；密码为空表示保留原密码。

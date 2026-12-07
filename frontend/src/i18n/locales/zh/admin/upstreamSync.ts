@@ -30,7 +30,14 @@ export default {
       testOk: '连接成功',
       balance: '余额',
       keys: '个密钥',
-      groups: '个分组'
+      groups: '个分组',
+      linksTitle: '已映射分组',
+      linksHint: '按当前选择的上游筛选。分组名补前缀后，用户看到的模型广场名称会一起变化。',
+      backfill: '给缺少前缀的分组补上前缀',
+      backfilling: '正在补前缀...',
+      noLinks: '这个上游还没有映射分组。',
+      missingPrefix: '缺少前缀',
+      statusLine: '最近同步 {last}，下次 {next}。可自动应用 {safe} 项，需人工确认 {manual} 项。'
     },
     actions: {
       title: '同步操作',
@@ -42,6 +49,8 @@ export default {
       syncPricing: '同步定价',
       refreshPlaza: '刷新广场预览',
       syncAll: '一键同步',
+      applySafe: '只应用安全变更',
+      applyingSafe: '正在应用安全变更...',
       applying: '同步中...',
       plazaRefreshed: '已刷新模型广场预览（广场内容由渠道定价自动生成，无需单独写入）',
       create: '新增',

@@ -54,7 +54,7 @@ func NewUpstreamSyncService(
 	channelRepo ChannelRepository,
 	db *sql.DB,
 ) *UpstreamSyncService {
-	return &UpstreamSyncService{
+	svc := &UpstreamSyncService{
 		settings:    settings,
 		encryptor:   encryptor,
 		admin:       admin,
@@ -62,6 +62,8 @@ func NewUpstreamSyncService(
 		channelRepo: channelRepo,
 		db:          db,
 	}
+	svc.StartScheduler()
+	return svc
 }
 
 // --- 上游 / 本地快照 ---
@@ -915,6 +917,13 @@ func buildAccountItems(
 				Field: "base_url",
 				From:  strings.TrimSpace(matched.GetCredential("base_url")),
 				To:    expected,
+			})
+		}
+		if link := state.Accounts[linkKey]; upstreamSyncKeyRotated(link, key.Key) {
+			item.Changes = append(item.Changes, UpstreamSyncChange{
+				Field: "api_key",
+				From:  "previous",
+				To:    "rotated",
 			})
 		}
 
@@ -2131,6 +2140,16 @@ func (s *UpstreamSyncService) applyAccountDecision(
 			if creds, ok := upstreamSyncCredentialsWithEndpoint(account.Credentials, cfg.BaseURL, account.Platform); ok {
 				input.Credentials = creds
 			}
+		}
+		if upstreamSyncKeyRotated(state.Accounts[linkKey], key.Key) {
+			if len(input.Credentials) == 0 {
+				if creds, ok := upstreamSyncCredentialsWithEndpoint(account.Credentials, cfg.BaseURL, account.Platform); ok {
+					input.Credentials = creds
+				} else {
+					input.Credentials = copyNonSensitiveCredentials(account.Credentials)
+				}
+			}
+			input.Credentials["api_key"] = key.Key
 		}
 		if input.Name == "" && input.GroupIDs == nil && len(input.Credentials) == 0 {
 			outcome.Status = "skipped"

@@ -16,6 +16,16 @@ export interface UpstreamSyncConfigView {
   has_password: boolean
   markup: number
   updated_at: string
+  sync_mode?: string
+  auto_apply?: boolean
+  plaza_enabled?: boolean
+  pricing_source?: string
+  auth_ok?: boolean
+  last_error?: string
+  last_sync_at?: string
+  next_run_at?: string
+  pending_safe?: number
+  pending_manual?: number
 }
 
 export interface UpstreamSyncConfigInput {
@@ -320,11 +330,54 @@ export async function getState(): Promise<UpstreamSyncState> {
   return data
 }
 
+export interface UpstreamSyncLinkView {
+  upstream_id: string
+  prefix: string
+  admin_label?: string
+  local_group_id: number
+  local_group_name?: string
+  upstream_group_id: number
+  has_prefix: boolean
+}
+
+export interface UpstreamSyncPrefixRename {
+  upstream_id: string
+  prefix: string
+  local_group_id: number
+  from: string
+  to: string
+  status: string
+  message?: string
+}
+
+export async function listLinks(upstreamId?: string): Promise<UpstreamSyncLinkView[]> {
+  const { data } = await apiClient.get<UpstreamSyncLinkView[]>('/admin/upstream-sync/links', {
+    params: upstreamId ? { upstream_id: upstreamId } : undefined
+  })
+  return data
+}
+
+export async function backfillPrefixes(upstreamId?: string): Promise<UpstreamSyncPrefixRename[]> {
+  const { data } = await apiClient.post<UpstreamSyncPrefixRename[]>('/admin/upstream-sync/backfill-prefix', {
+    upstream_id: upstreamId
+  })
+  return data
+}
+
 export async function preview(upstreamId?: string): Promise<UpstreamSyncPlan> {
   const { data } = await apiClient.post<UpstreamSyncPlan>(
     '/admin/upstream-sync/preview',
     { upstream_id: upstreamId },
     { timeout: SYNC_TIMEOUT }
+  )
+  return data
+}
+
+export async function applySafe(upstreamId?: string): Promise<UpstreamSyncApplyResult> {
+  const { data } = await apiClient.post<UpstreamSyncApplyResult>(
+    '/admin/upstream-sync/apply-safe',
+    { upstream_id: upstreamId },
+    { timeout: APPLY_TIMEOUT }
   )
   return data
 }
@@ -364,8 +417,11 @@ const upstreamSyncAPI = {
   deleteUpstream,
   testConnection,
   getState,
+  listLinks,
+  backfillPrefixes,
   preview,
   recalculate,
+  applySafe,
   apply,
   generatePriceText
 }
