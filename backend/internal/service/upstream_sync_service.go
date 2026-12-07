@@ -422,10 +422,16 @@ func (s *UpstreamSyncService) previewWithConfig(ctx context.Context, cfg *Upstre
 	plan.Accounts = buildAccountItems(up, local, state, groupItemByUpstreamID, cfg)
 	plan.Plaza = buildPlazaPreview(plan, local)
 	plan.LocalGroups = buildLocalGroupRefs(local)
+	plan.PendingModels = collectUpstreamSyncPendingModels(up, plan)
 	plan.Warnings = collectPlanWarnings(plan, up, local, cfg)
 	if up.PricingSource == upstreamSyncPricingPlaceholder {
 		plan.Warnings = append(plan.Warnings, "上游未开启模型广场，也没有可用渠道价。模型已列出，价格标为待核价，补价前不会写入渠道")
 	}
+	s.rememberUpstreamStatus(ctx, cfg.ID, &UpstreamSyncUpstreamStatus{
+		ReplacePendingModels: true,
+		PendingModels:        plan.PendingModels,
+		PricingSource:        up.PricingSource,
+	})
 	return plan, nil
 }
 

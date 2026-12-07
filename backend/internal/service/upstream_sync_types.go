@@ -119,16 +119,18 @@ type UpstreamSyncConfigInput struct {
 
 // UpstreamSyncUpstreamStatus 单个上游最近一次探测与定时同步的结果。
 type UpstreamSyncUpstreamStatus struct {
-	PlazaEnabled             *bool      `json:"plaza_enabled,omitempty"`
-	AvailableChannelsEnabled *bool      `json:"available_channels_enabled,omitempty"`
-	AuthOK                   *bool      `json:"auth_ok,omitempty"`
-	LastError                string     `json:"last_error,omitempty"`
-	PricingSource            string     `json:"pricing_source,omitempty"`
-	LastSyncAt               *time.Time `json:"last_sync_at,omitempty"`
-	NextRunAt                *time.Time `json:"next_run_at,omitempty"`
-	PendingSafe              int        `json:"pending_safe"`
-	PendingManual            int        `json:"pending_manual"`
-	UpdatedAt                time.Time  `json:"updated_at"`
+	PlazaEnabled             *bool                      `json:"plaza_enabled,omitempty"`
+	AvailableChannelsEnabled *bool                      `json:"available_channels_enabled,omitempty"`
+	AuthOK                   *bool                      `json:"auth_ok,omitempty"`
+	LastError                string                     `json:"last_error,omitempty"`
+	PricingSource            string                     `json:"pricing_source,omitempty"`
+	LastSyncAt               *time.Time                 `json:"last_sync_at,omitempty"`
+	NextRunAt                *time.Time                 `json:"next_run_at,omitempty"`
+	PendingSafe              int                        `json:"pending_safe"`
+	PendingManual            int                        `json:"pending_manual"`
+	PendingModels            []UpstreamSyncPendingModel `json:"pending_models,omitempty"`
+	ReplacePendingModels     bool                       `json:"-"`
+	UpdatedAt                time.Time                  `json:"updated_at"`
 }
 
 // UpstreamSyncStatus 全部上游的运行状态。
@@ -355,11 +357,11 @@ type UpstreamSyncPlazaGroupPreview struct {
 
 // UpstreamSyncUpstreamInfo 上游站点概况。
 type UpstreamSyncUpstreamInfo struct {
-	ID         string           `json:"id"`
-	Name       string           `json:"name"`
-	Prefix     string           `json:"prefix"`
-	BaseURL    string           `json:"base_url"`
-	User       UpstreamSyncUser `json:"user"`
+	ID            string           `json:"id"`
+	Name          string           `json:"name"`
+	Prefix        string           `json:"prefix"`
+	BaseURL       string           `json:"base_url"`
+	User          UpstreamSyncUser `json:"user"`
 	KeyCount      int              `json:"key_count"`
 	GroupCount    int              `json:"group_count"`
 	ModelCount    int              `json:"model_count"`
@@ -377,16 +379,17 @@ type UpstreamSyncLocalGroupRef struct {
 
 // UpstreamSyncPlan 一次预览的完整差异结果。
 type UpstreamSyncPlan struct {
-	GeneratedAt time.Time                       `json:"generated_at"`
-	UpstreamID  string                          `json:"upstream_id"`
-	Prefix      string                          `json:"prefix"`
-	Upstream    UpstreamSyncUpstreamInfo        `json:"upstream"`
-	Markup      float64                         `json:"markup"`
-	Groups      []UpstreamSyncGroupItem         `json:"groups"`
-	Accounts    []UpstreamSyncAccountItem       `json:"accounts"`
-	Models      []UpstreamSyncModelItem         `json:"models"`
-	Pricing     []UpstreamSyncPricingItem       `json:"pricing"`
-	Plaza       []UpstreamSyncPlazaGroupPreview `json:"plaza"`
+	GeneratedAt   time.Time                       `json:"generated_at"`
+	UpstreamID    string                          `json:"upstream_id"`
+	Prefix        string                          `json:"prefix"`
+	Upstream      UpstreamSyncUpstreamInfo        `json:"upstream"`
+	Markup        float64                         `json:"markup"`
+	Groups        []UpstreamSyncGroupItem         `json:"groups"`
+	Accounts      []UpstreamSyncAccountItem       `json:"accounts"`
+	Models        []UpstreamSyncModelItem         `json:"models"`
+	Pricing       []UpstreamSyncPricingItem       `json:"pricing"`
+	Plaza         []UpstreamSyncPlazaGroupPreview `json:"plaza"`
+	PendingModels []UpstreamSyncPendingModel      `json:"pending_models,omitempty"`
 	// LocalGroups 本地分组清单，供「删除分组前迁移 key 与订阅」时选择目标。
 	LocalGroups []UpstreamSyncLocalGroupRef `json:"local_groups,omitempty"`
 	Warnings    []string                    `json:"warnings,omitempty"`

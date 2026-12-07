@@ -153,6 +153,9 @@ func registerUpstreamSyncRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		upstreamSync.POST("/apply", h.Admin.UpstreamSync.Apply)
 		upstreamSync.POST("/apply-safe", h.Admin.UpstreamSync.ApplySafe)
 		upstreamSync.POST("/price-text", h.Admin.UpstreamSync.GeneratePriceText)
+		upstreamSync.GET("/pending-prices", h.Admin.UpstreamSync.ListPendingPrices)
+		upstreamSync.POST("/pending-prices/preview", h.Admin.UpstreamSync.PreviewPendingPrices)
+		upstreamSync.POST("/pending-prices/apply", h.Admin.UpstreamSync.ApplyPendingPrices)
 	}
 
 	// 上游快速接入：把「建账号+分组+渠道+定价」收成一次提交，内置全部踩坑防护。

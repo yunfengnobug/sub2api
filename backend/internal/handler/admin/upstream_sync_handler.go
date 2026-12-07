@@ -173,6 +173,52 @@ func (h *UpstreamSyncHandler) Recalculate(c *gin.Context) {
 	response.Success(c, plan)
 }
 
+// ListPendingPrices 返回最近一次预览记下的待核价模型。
+func (h *UpstreamSyncHandler) ListPendingPrices(c *gin.Context) {
+	list, err := h.syncService.ListPendingPrices(c.Request.Context(), c.Query("upstream_id"))
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, list)
+}
+
+// PreviewPendingPrices 预览粘贴的标价将写入哪些渠道。
+func (h *UpstreamSyncHandler) PreviewPendingPrices(c *gin.Context) {
+	var req struct {
+		UpstreamID string `json:"upstream_id"`
+		Document   string `json:"document"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数错误："+err.Error())
+		return
+	}
+	out, err := h.syncService.PreviewPendingPrices(c.Request.Context(), req.UpstreamID, req.Document)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, out)
+}
+
+// ApplyPendingPrices 把预览通过的标价写入对应渠道。
+func (h *UpstreamSyncHandler) ApplyPendingPrices(c *gin.Context) {
+	var req struct {
+		UpstreamID string `json:"upstream_id"`
+		Document   string `json:"document"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数错误："+err.Error())
+		return
+	}
+	out, err := h.syncService.ApplyPendingPrices(c.Request.Context(), req.UpstreamID, req.Document)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, out)
+}
+
 // GeneratePriceText 按当前加价倍率生成不含上游信息的价格文案。
 func (h *UpstreamSyncHandler) GeneratePriceText(c *gin.Context) {
 	var req service.UpstreamSyncPriceTextRequest

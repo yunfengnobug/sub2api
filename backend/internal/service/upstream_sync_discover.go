@@ -34,8 +34,8 @@ type upstreamSyncPublicSettings struct {
 
 type upstreamSyncDiscoveredChannel struct {
 	Platforms []struct {
-		Platform        string `json:"platform"`
-		Groups          []struct {
+		Platform string `json:"platform"`
+		Groups   []struct {
 			ID int64 `json:"id"`
 		} `json:"groups"`
 		SupportedModels []struct {
@@ -685,6 +685,13 @@ func (s *UpstreamSyncService) rememberUpstreamStatus(ctx context.Context, upstre
 	if patch.LastSyncAt != nil {
 		prev.PendingSafe = patch.PendingSafe
 		prev.PendingManual = patch.PendingManual
+	}
+	if patch.ReplacePendingModels {
+		if patch.PendingModels == nil {
+			prev.PendingModels = []UpstreamSyncPendingModel{}
+		} else {
+			prev.PendingModels = patch.PendingModels
+		}
 	}
 	if !patch.UpdatedAt.IsZero() {
 		prev.UpdatedAt = patch.UpdatedAt

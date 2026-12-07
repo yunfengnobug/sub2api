@@ -204,7 +204,46 @@ export interface UpstreamSyncPlan {
   pricing: UpstreamSyncPricingItem[]
   plaza: UpstreamSyncPlazaGroupPreview[]
   local_groups?: UpstreamSyncLocalGroupRef[]
+  pending_models?: UpstreamSyncPendingModel[]
   warnings?: string[]
+}
+
+export interface UpstreamSyncPendingModel {
+  model: string
+  platform?: string
+  upstream_group_id: number
+  upstream_group_name?: string
+  local_group_id?: number
+  local_channel_id?: number
+  local_group_name?: string
+  writable: boolean
+}
+
+export interface UpstreamSyncPendingPriceList {
+  upstream_id: string
+  pricing_source?: string
+  models: UpstreamSyncPendingModel[]
+}
+
+export interface UpstreamSyncPendingPriceRow {
+  model: string
+  platform?: string
+  upstream_group_id?: number
+  local_group_name?: string
+  local_channel_id?: number
+  status: string
+  message?: string
+  billing_mode?: string
+  input_price?: number
+  output_price?: number
+  per_request_price?: number
+}
+
+export interface UpstreamSyncPendingPricePreview {
+  rows: UpstreamSyncPendingPriceRow[]
+  writable: number
+  rejected: number
+  applied?: number
 }
 
 export interface UpstreamSyncTestResult {
@@ -418,6 +457,35 @@ export async function generatePriceText(
   return data
 }
 
+export async function listPendingPrices(upstreamId?: string): Promise<UpstreamSyncPendingPriceList> {
+  const { data } = await apiClient.get<UpstreamSyncPendingPriceList>('/admin/upstream-sync/pending-prices', {
+    params: upstreamId ? { upstream_id: upstreamId } : undefined
+  })
+  return data
+}
+
+export async function previewPendingPrices(
+  upstreamId: string | undefined,
+  document: string
+): Promise<UpstreamSyncPendingPricePreview> {
+  const { data } = await apiClient.post<UpstreamSyncPendingPricePreview>('/admin/upstream-sync/pending-prices/preview', {
+    upstream_id: upstreamId,
+    document
+  })
+  return data
+}
+
+export async function applyPendingPrices(
+  upstreamId: string | undefined,
+  document: string
+): Promise<UpstreamSyncPendingPricePreview> {
+  const { data } = await apiClient.post<UpstreamSyncPendingPricePreview>('/admin/upstream-sync/pending-prices/apply', {
+    upstream_id: upstreamId,
+    document
+  })
+  return data
+}
+
 const upstreamSyncAPI = {
   listUpstreams,
   saveUpstream,
@@ -430,7 +498,10 @@ const upstreamSyncAPI = {
   recalculate,
   applySafe,
   apply,
-  generatePriceText
+  generatePriceText,
+  listPendingPrices,
+  previewPendingPrices,
+  applyPendingPrices
 }
 
 export default upstreamSyncAPI

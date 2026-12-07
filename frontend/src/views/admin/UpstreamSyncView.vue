@@ -169,6 +169,101 @@
       </section>
 
       <section class="card p-5">
+        <div>
+          <h2 class="text-base font-medium text-gray-900 dark:text-white">
+            {{ t('admin.upstreamSync.pendingPrices.title') }}
+          </h2>
+          <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+            {{ t('admin.upstreamSync.pendingPrices.hint') }}
+          </p>
+          <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+            {{ t('admin.upstreamSync.pendingPrices.example') }}
+          </p>
+        </div>
+        <p v-if="!pendingModels.length" class="mt-3 text-sm text-gray-500 dark:text-gray-400">
+          {{ t('admin.upstreamSync.pendingPrices.empty') }}
+        </p>
+        <div v-else class="mt-3 overflow-x-auto">
+          <table class="min-w-full text-left text-sm">
+            <thead class="text-gray-500 dark:text-gray-400">
+              <tr>
+                <th class="py-2 pr-4">{{ t('admin.upstreamSync.pendingPrices.model') }}</th>
+                <th class="py-2 pr-4">{{ t('admin.upstreamSync.pendingPrices.group') }}</th>
+                <th class="py-2">{{ t('admin.upstreamSync.pendingPrices.channel') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="model in pendingModels"
+                :key="model.upstream_group_id + ':' + model.model"
+                class="border-t border-gray-100 dark:border-gray-800"
+              >
+                <td class="py-2 pr-4 text-gray-900 dark:text-white">{{ model.model }}</td>
+                <td class="py-2 pr-4">{{ model.local_group_name || model.upstream_group_name || '—' }}</td>
+                <td class="py-2">
+                  <span v-if="model.writable" class="text-green-700 dark:text-green-300">
+                    {{ t('admin.upstreamSync.pendingPrices.writable') }}
+                  </span>
+                  <span v-else class="text-amber-700 dark:text-amber-300">
+                    {{ t('admin.upstreamSync.pendingPrices.notWritable') }}
+                  </span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="mt-4">
+          <label class="mb-1 block text-sm text-gray-600 dark:text-gray-300">
+            {{ t('admin.upstreamSync.pendingPrices.document') }}
+          </label>
+          <textarea v-model="priceDocument" class="input min-h-[8rem] w-full font-mono text-xs" />
+          <div class="mt-2 flex flex-wrap items-center gap-2">
+            <label class="btn btn-secondary cursor-pointer">
+              {{ t('admin.upstreamSync.pendingPrices.import') }}
+              <input type="file" accept="application/json,.json,text/plain" class="hidden" @change="importPriceFile" />
+            </label>
+            <button class="btn btn-secondary" :disabled="previewingPrices" @click="handlePreviewPrices">
+              {{ previewingPrices ? t('admin.upstreamSync.pendingPrices.previewing') : t('admin.upstreamSync.pendingPrices.preview') }}
+            </button>
+            <button class="btn btn-primary" :disabled="applyingPrices || !pricePreview?.writable" @click="handleApplyPrices">
+              {{ applyingPrices ? t('admin.upstreamSync.pendingPrices.applying') : t('admin.upstreamSync.pendingPrices.apply') }}
+            </button>
+          </div>
+        </div>
+        <div v-if="pricePreview" class="mt-4 overflow-x-auto">
+          <table class="min-w-full text-left text-sm">
+            <thead class="text-gray-500 dark:text-gray-400">
+              <tr>
+                <th class="py-2 pr-4">{{ t('admin.upstreamSync.pendingPrices.model') }}</th>
+                <th class="py-2 pr-4">{{ t('admin.upstreamSync.pendingPrices.group') }}</th>
+                <th class="py-2 pr-4">{{ t('admin.upstreamSync.pendingPrices.input') }}</th>
+                <th class="py-2 pr-4">{{ t('admin.upstreamSync.pendingPrices.output') }}</th>
+                <th class="py-2 pr-4">{{ t('admin.upstreamSync.pendingPrices.perRequest') }}</th>
+                <th class="py-2">{{ t('admin.upstreamSync.onboard.actionColumn') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="(row, index) in pricePreview.rows"
+                :key="index"
+                class="border-t border-gray-100 dark:border-gray-800"
+              >
+                <td class="py-2 pr-4 text-gray-900 dark:text-white">{{ row.model }}</td>
+                <td class="py-2 pr-4">{{ row.local_group_name || '—' }}</td>
+                <td class="py-2 pr-4">{{ formatPrice(row.input_price) }}</td>
+                <td class="py-2 pr-4">{{ formatPrice(row.output_price) }}</td>
+                <td class="py-2 pr-4">{{ formatPrice(row.per_request_price) }}</td>
+                <td class="py-2" :class="row.status === 'invalid' || row.status === 'failed' ? 'text-red-700 dark:text-red-300' : ''">
+                  {{ pendingPriceStatus(row.status) }}
+                  <span v-if="row.message"> · {{ row.message }}</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card p-5">
         <div class="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 class="text-base font-medium text-gray-900 dark:text-white">
@@ -644,6 +739,8 @@ import upstreamSyncAPI, {
   type UpstreamSyncConfigView,
   type UpstreamSyncGroupItem,
   type UpstreamSyncLinkView,
+  type UpstreamSyncPendingModel,
+  type UpstreamSyncPendingPricePreview,
   type UpstreamSyncPlan,
   type UpstreamSyncTestResult
 } from '@/api/admin/upstreamSync'
@@ -712,6 +809,11 @@ const savingConfig = ref(false)
 const recalculating = ref(false)
 const backfilling = ref(false)
 const links = ref<UpstreamSyncLinkView[]>([])
+const pendingModels = ref<UpstreamSyncPendingModel[]>([])
+const priceDocument = ref('')
+const pricePreview = ref<UpstreamSyncPendingPricePreview | null>(null)
+const previewingPrices = ref(false)
+const applyingPrices = ref(false)
 const deletingUpstream = ref(false)
 const testing = ref(false)
 const testResult = ref<UpstreamSyncTestResult | null>(null)
@@ -845,7 +947,88 @@ function onSelectUpstream() {
   plan.value = null
   applyResult.value = null
   testResult.value = null
+  pricePreview.value = null
   void loadLinks()
+  void loadPendingPrices()
+}
+
+async function loadPendingPrices() {
+  if (!selectedUpstreamId.value) {
+    pendingModels.value = []
+    return
+  }
+  try {
+    const list = await upstreamSyncAPI.listPendingPrices(selectedUpstreamId.value)
+    pendingModels.value = list.models || []
+  } catch {
+    pendingModels.value = []
+  }
+}
+
+function formatPrice(value: number | undefined) {
+  if (value === null || value === undefined || Number.isNaN(value)) return '—'
+  return String(value)
+}
+
+function pendingPriceStatus(status: string) {
+  switch (status) {
+    case 'write':
+      return t('admin.upstreamSync.pendingPrices.statusWrite')
+    case 'applied':
+      return t('admin.upstreamSync.pendingPrices.statusApplied')
+    case 'invalid':
+      return t('admin.upstreamSync.pendingPrices.statusInvalid')
+    case 'missing_channel':
+      return t('admin.upstreamSync.pendingPrices.statusMissing')
+    case 'unknown_model':
+      return t('admin.upstreamSync.pendingPrices.statusUnknown')
+    case 'failed':
+      return t('admin.upstreamSync.pendingPrices.statusFailed')
+    default:
+      return status
+  }
+}
+
+function importPriceFile(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  const reader = new FileReader()
+  reader.onload = () => {
+    priceDocument.value = String(reader.result || '')
+    pricePreview.value = null
+  }
+  reader.readAsText(file)
+}
+
+async function handlePreviewPrices() {
+  previewingPrices.value = true
+  try {
+    pricePreview.value = await upstreamSyncAPI.previewPendingPrices(selectedUpstreamId.value || undefined, priceDocument.value)
+  } catch (error: any) {
+    pricePreview.value = null
+    appStore.showError(error?.message || t('admin.upstreamSync.pendingPrices.previewFailed'))
+  } finally {
+    previewingPrices.value = false
+  }
+}
+
+async function handleApplyPrices() {
+  if (!pricePreview.value?.writable) {
+    appStore.showError(t('admin.upstreamSync.pendingPrices.nothingToWrite'))
+    return
+  }
+  applyingPrices.value = true
+  try {
+    pricePreview.value = await upstreamSyncAPI.applyPendingPrices(selectedUpstreamId.value || undefined, priceDocument.value)
+    appStore.showSuccess(t('admin.upstreamSync.pendingPrices.applied', { count: pricePreview.value.applied || 0 }))
+    await loadPendingPrices()
+  } catch (error: any) {
+    appStore.showError(error?.message || t('admin.upstreamSync.pendingPrices.applyFailed'))
+  } finally {
+    applyingPrices.value = false
+  }
 }
 
 async function handleBackfill() {
@@ -1032,6 +1215,7 @@ async function handleRecalculate() {
   try {
     const data = await upstreamSyncAPI.recalculate(selectedUpstreamId.value || undefined, configForm.markup)
     plan.value = data
+    if (data.pending_models) pendingModels.value = data.pending_models
     seedDecisions(data)
   } catch (error: any) {
     appStore.showError(error?.message || t('admin.upstreamSync.plan.loadFailed'))
@@ -1045,6 +1229,7 @@ async function loadPlan() {
   try {
     const data = await upstreamSyncAPI.preview(selectedUpstreamId.value || undefined)
     plan.value = data
+    if (data.pending_models) pendingModels.value = data.pending_models
     seedDecisions(data)
   } catch (error: any) {
     appStore.showError(error?.message || t('admin.upstreamSync.plan.loadFailed'))
@@ -1204,6 +1389,9 @@ watch(
 )
 
 onMounted(() => {
-  void loadUpstreams().then(() => loadLinks())
+  void loadUpstreams().then(() => {
+    void loadLinks()
+    void loadPendingPrices()
+  })
 })
 </script>
