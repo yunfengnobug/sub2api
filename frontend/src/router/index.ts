@@ -537,6 +537,18 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/easy-upstream',
+    name: 'AdminEasyUpstream',
+    component: () => import('@/views/admin/EasyUpstreamView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: '上游快速接入',
+      titleKey: 'admin.easyUpstream.title',
+      descriptionKey: 'admin.easyUpstream.description'
+    }
+  },
+  {
     path: '/admin/subscriptions',
     name: 'AdminSubscriptions',
     component: () => import('@/views/admin/SubscriptionsView.vue'),

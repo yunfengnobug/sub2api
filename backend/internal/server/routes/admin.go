@@ -150,6 +150,14 @@ func registerUpstreamSyncRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		upstreamSync.POST("/apply", h.Admin.UpstreamSync.Apply)
 		upstreamSync.POST("/price-text", h.Admin.UpstreamSync.GeneratePriceText)
 	}
+
+	// 上游快速接入：把「建账号+分组+渠道+定价」收成一次提交，内置全部踩坑防护。
+	easyUpstream := admin.Group("/easy-upstream")
+	{
+		easyUpstream.GET("/platforms", h.Admin.EasyUpstream.Platforms)
+		easyUpstream.POST("/preview", h.Admin.EasyUpstream.Preview)
+		easyUpstream.POST("/apply", h.Admin.EasyUpstream.Apply)
+	}
 }
 
 func registerPromptAuditRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
