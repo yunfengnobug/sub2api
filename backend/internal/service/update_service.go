@@ -25,12 +25,25 @@ import (
 var (
 	ErrNoUpdateAvailable         = infraerrors.Conflict("ALREADY_UP_TO_DATE", "no update available; current version is latest")
 	ErrRollbackVersionNotAllowed = infraerrors.BadRequest("ROLLBACK_VERSION_NOT_ALLOWED", "version is not in the allowed rollback list")
+	// ErrSelfUpdateDisabled blocks in-place binary replacement on builds that
+	// carry local modifications. The updater downloads an official release
+	// binary and atomically swaps it in, which would silently discard every
+	// locally added feature (upstream sync, image generation, easy upstream).
+	ErrSelfUpdateDisabled = infraerrors.Forbidden("SELF_UPDATE_DISABLED", "in-place update is disabled for this build because it contains local modifications; upgrade via git merge and rebuild instead")
 )
 
 const (
 	updateCacheKey = "update_check_cache"
 	updateCacheTTL = 1200 // 20 minutes
 	githubRepo     = "Wei-Shaw/sub2api"
+
+	// buildTypeRelease marks binaries produced by the official release CI.
+	// Only those may be replaced in place; see ensureSelfUpdateAllowed.
+	buildTypeRelease = "release"
+
+	// selfUpdateOverrideEnv lets an operator explicitly re-enable in-place
+	// updates on a source build, accepting that local features will be lost.
+	selfUpdateOverrideEnv = "SUB2API_ALLOW_SELF_UPDATE"
 
 	// Security: allowed download domains for updates
 	allowedDownloadHost = "github.com"
@@ -160,9 +173,36 @@ func (s *UpdateService) CheckUpdate(ctx context.Context, force bool) (*UpdateInf
 	return info, nil
 }
 
+// ensureSelfUpdateAllowed rejects in-place binary replacement unless this is an
+// official CI release build.
+//
+// The updater swaps the running binary for an official release binary, so any
+// locally added feature would be wiped without warning. Source builds (which is
+// what a self-compiled deployment produces) must upgrade through git instead.
+// Set SUB2API_ALLOW_SELF_UPDATE=1 only if you fully understand the consequence.
+func (s *UpdateService) ensureSelfUpdateAllowed() error {
+	if s.buildType == buildTypeRelease {
+		return nil
+	}
+	if allowSelfUpdateOverride() {
+		return nil
+	}
+	return ErrSelfUpdateDisabled
+}
+
+// allowSelfUpdateOverride reports whether the operator explicitly opted back in.
+func allowSelfUpdateOverride() bool {
+	v := strings.TrimSpace(os.Getenv(selfUpdateOverrideEnv))
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
 // PerformUpdate downloads and applies the update
 // Uses atomic file replacement pattern for safe in-place updates
 func (s *UpdateService) PerformUpdate(ctx context.Context) error {
+	if err := s.ensureSelfUpdateAllowed(); err != nil {
+		return err
+	}
+
 	info, err := s.CheckUpdate(ctx, true)
 	if err != nil {
 		return err
@@ -327,6 +367,10 @@ func (s *UpdateService) ListRollbackVersions(ctx context.Context) ([]RollbackVer
 // The target must be one of the versions returned by ListRollbackVersions;
 // anything else (including the current version) is rejected.
 func (s *UpdateService) RollbackToVersion(ctx context.Context, version string) error {
+	if err := s.ensureSelfUpdateAllowed(); err != nil {
+		return err
+	}
+
 	target := strings.TrimPrefix(strings.TrimSpace(version), "v")
 	if target == "" {
 		return ErrRollbackVersionNotAllowed

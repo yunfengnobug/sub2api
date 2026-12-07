@@ -30,7 +30,7 @@ export default {
     viewChangelog: '查看更新日志',
     refresh: '刷新',
     sourceMode: '源码构建',
-    sourceModeHint: '源码构建请使用 git pull 更新',
+    sourceModeHint: '本部署含自定义功能，已禁用在线升级。请用 git 合并后重新构建',
     updateNow: '立即更新',
     updating: '正在更新...',
     updateComplete: '更新完成',

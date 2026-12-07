@@ -30,7 +30,7 @@ export default {
     viewChangelog: 'View Changelog',
     refresh: 'Refresh',
     sourceMode: 'Source Build',
-    sourceModeHint: 'Source build, use git pull to update',
+    sourceModeHint: 'This deployment has custom features, so online update is disabled. Merge with git and rebuild',
     updateNow: 'Update Now',
     updating: 'Updating...',
     updateComplete: 'Update Complete',
