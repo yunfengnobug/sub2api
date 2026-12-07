@@ -21,6 +21,8 @@ const (
 	UpstreamSyncAccountUpstreamIDExtraKey = "upstream_sync_upstream_id"
 	// UpstreamSyncAccountDeletedAtExtraKey 账号 extra 中记录的上游删除时间（仅管理员可见）。
 	UpstreamSyncAccountDeletedAtExtraKey = "upstream_sync_deleted_at"
+	// UpstreamSyncAccountSourceLabelExtraKey 账号 extra 中的来源标记，只给管理员看。
+	UpstreamSyncAccountSourceLabelExtraKey = "upstream_sync_source_label"
 	// UpstreamSyncDefaultMarkup 默认加价倍率：本地售价 = 上游成本 × markup。
 	UpstreamSyncDefaultMarkup = 1.5
 	// UpstreamSyncMaxMarkup 加价倍率上限，防止误填导致天价或亏损。
@@ -326,6 +328,8 @@ type UpstreamSyncAccountItem struct {
 	UpstreamStatus   string               `json:"upstream_status"`
 	LocalAccountID   *int64               `json:"local_account_id"`
 	LocalAccountName string               `json:"local_account_name"`
+	CustomerName     string               `json:"customer_name,omitempty"`
+	SourceLabel      string               `json:"source_label,omitempty"`
 	LocalGroupIDs    []int64              `json:"local_group_ids"`
 	TargetGroupID    *int64               `json:"target_group_id"`
 	MatchedBy        string               `json:"matched_by"`

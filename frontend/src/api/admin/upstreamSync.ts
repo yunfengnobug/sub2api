@@ -149,6 +149,8 @@ export interface UpstreamSyncAccountItem {
   upstream_status: string
   local_account_id: number | null
   local_account_name: string
+  customer_name?: string
+  source_label?: string
   local_group_ids: number[] | null
   target_group_id: number | null
   matched_by: string

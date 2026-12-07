@@ -83,6 +83,22 @@ func TestRankGroupCandidatesUsesNamePlatformAndAccountBase(t *testing.T) {
 	require.Equal(t, int64(8), picked.LocalGroupID)
 }
 
+func TestUpstreamSyncAccountNamesStayNeutral(t *testing.T) {
+	cfg := &UpstreamSyncConfig{Prefix: "UP1", BaseURL: "https://relay.example.com"}
+	customer, source := upstreamSyncAccountNames(cfg, UpstreamSyncKey{ID: 11, Name: "relay.example.com 成本 x1.5"}, PlatformOpenAI)
+	require.Equal(t, "relay.example.com 成本 x1.5", source)
+	require.NotContains(t, customer, "relay.example.com")
+	require.NotContains(t, customer, "成本")
+	require.NotContains(t, customer, "x1.5")
+	require.Contains(t, customer, "[UP1]")
+	require.Contains(t, customer, "#11")
+
+	plain, plainSource := upstreamSyncAccountNames(cfg, UpstreamSyncKey{ID: 12, Name: "主通道"}, PlatformOpenAI)
+	require.Equal(t, "主通道", plainSource)
+	require.Equal(t, "[UP1] 主通道 #12", plain)
+	require.NotContains(t, plain, "http")
+}
+
 func TestBuildFirstRunApplyCreatesPrefixedGroupsAndSkipsRiskyActions(t *testing.T) {
 	localID := int64(8)
 	plan := &UpstreamSyncPlan{

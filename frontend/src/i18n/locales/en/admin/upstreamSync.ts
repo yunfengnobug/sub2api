@@ -63,6 +63,7 @@ export default {
       backfilling: 'Updating names...',
       noLinks: 'This upstream has no mapped groups yet.',
       missingPrefix: 'missing prefix',
+      prefixPrompt: '{count} mapped group(s) still have no prefix. Backfilling adds the prefix to the name customers see.',
       statusLine: 'Last sync {last}, next {next}. {safe} safe changes, {manual} waiting for confirmation.',
       lastError: 'Latest error',
       failureNotice: 'Scheduled sync failed {count} times in a row. {error}'
@@ -195,6 +196,9 @@ export default {
     },
     accounts: {
       matchedBy: 'Matched by',
+      customerName: 'Customer-facing name',
+      sourceLabel: 'Admin source label',
+      sourceLabelHint: 'Shown only in the admin console. It is not part of the name customers see.',
       local: 'Local account',
       notCreated: 'Not created locally',
       targetGroup: 'Target group',

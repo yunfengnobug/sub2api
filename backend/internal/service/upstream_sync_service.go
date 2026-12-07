@@ -947,6 +947,9 @@ func buildAccountItems(
 		}
 
 		if matched == nil {
+			customerName, sourceLabel := upstreamSyncAccountNames(cfg, key, upstreamSyncKeyPlatform(key))
+			item.CustomerName = customerName
+			item.SourceLabel = sourceLabel
 			item.Action = "create"
 			if item.TargetGroupID == nil {
 				item.Warnings = append(item.Warnings, "对应上游分组尚未绑定本地分组，请先处理分组")
@@ -960,12 +963,14 @@ func buildAccountItems(
 		item.LocalAccountName = matched.Name
 		item.LocalGroupIDs = append([]int64(nil), matched.GroupIDs...)
 
-		if key.Name != "" && matched.Name != key.Name {
-			item.Changes = append(item.Changes, UpstreamSyncChange{
-				Field: "name",
-				From:  matched.Name,
-				To:    key.Name,
-			})
+		customerName, sourceLabel := upstreamSyncAccountNames(cfg, key, upstreamSyncKeyPlatform(key))
+		item.CustomerName = customerName
+		item.SourceLabel = sourceLabel
+		if matched != nil {
+			item.CustomerName = matched.Name
+			if label := accountSourceLabel(matched); label != "" {
+				item.SourceLabel = label
+			}
 		}
 		if item.TargetGroupID != nil && !containsInt64(matched.GroupIDs, *item.TargetGroupID) {
 			item.Changes = append(item.Changes, UpstreamSyncChange{
@@ -2106,18 +2111,16 @@ func (s *UpstreamSyncService) applyAccountDecision(
 			outcome.Message = "本地尚未适配该账号的平台（" + upstreamSyncPlatformLabel(platform) + "），已拒绝创建"
 			return outcome
 		}
+		customerName, sourceLabel := upstreamSyncAccountNames(cfg, *key, platform)
 		if dryRun {
 			outcome.Status = "applied"
-			outcome.Message = fmt.Sprintf("演练：将新建账号「%s」并绑定分组 %d", key.Name, groupID)
+			outcome.Message = fmt.Sprintf("演练：将新建账号「%s」并绑定分组 %d", customerName, groupID)
 			return outcome
 		}
 
 		probe := true
 		groupSync := true
-		name := strings.TrimSpace(key.Name)
-		if name == "" {
-			name = "key-" + strconv.FormatInt(key.ID, 10)
-		}
+		name := customerName
 		creds := map[string]any{
 			"api_key": key.Key,
 			// 上游站点前置 Cloudflare，无 User-Agent 的请求会被 error code 1010 拦截；
@@ -2131,15 +2134,19 @@ func (s *UpstreamSyncService) applyAccountDecision(
 			outcome.Message = "无法为平台 " + upstreamSyncPlatformLabel(platform) + " 生成上游地址"
 			return outcome
 		}
+		extra := map[string]any{
+			UpstreamSyncAccountKeyIDExtraKey:      key.ID,
+			UpstreamSyncAccountUpstreamIDExtraKey: cfg.ID,
+		}
+		if sourceLabel != "" {
+			extra[UpstreamSyncAccountSourceLabelExtraKey] = sourceLabel
+		}
 		account, err := s.admin.CreateAccount(ctx, &CreateAccountInput{
-			Name:        name,
-			Platform:    platform,
-			Type:        AccountTypeAPIKey,
-			Credentials: creds,
-			Extra: map[string]any{
-				UpstreamSyncAccountKeyIDExtraKey:      key.ID,
-				UpstreamSyncAccountUpstreamIDExtraKey: cfg.ID,
-			},
+			Name:                  name,
+			Platform:              platform,
+			Type:                  AccountTypeAPIKey,
+			Credentials:           creds,
+			Extra:                 extra,
 			GroupIDs:              []int64{groupID},
 			Concurrency:           10,
 			Priority:              50,
@@ -2192,9 +2199,6 @@ func (s *UpstreamSyncService) applyAccountDecision(
 		}
 
 		input := &UpdateAccountInput{}
-		if name := strings.TrimSpace(key.Name); name != "" && name != account.Name {
-			input.Name = name
-		}
 		if groupID > 0 && !containsInt64(account.GroupIDs, groupID) {
 			groupIDs := []int64{groupID}
 			input.GroupIDs = &groupIDs
@@ -2215,6 +2219,7 @@ func (s *UpstreamSyncService) applyAccountDecision(
 			input.Credentials["api_key"] = key.Key
 		}
 		if input.Name == "" && input.GroupIDs == nil && len(input.Credentials) == 0 {
+			s.rememberAccountSourceLabel(ctx, account, key.Name)
 			outcome.Status = "skipped"
 			outcome.LocalID = &account.ID
 			outcome.Message = "无需更新"
@@ -2234,6 +2239,7 @@ func (s *UpstreamSyncService) applyAccountDecision(
 			KeyFingerprint:  upstreamSyncKeyFingerprint(key.Key),
 			UpdatedAt:       time.Now(),
 		}
+		s.rememberAccountSourceLabel(ctx, updated, key.Name)
 		outcome.Status = "applied"
 		outcome.LocalID = &updated.ID
 		outcome.Message = "已更新账号「" + updated.Name + "」"
@@ -2378,6 +2384,65 @@ func upstreamSyncToInt64(raw any) int64 {
 	default:
 		return 0
 	}
+}
+
+func upstreamSyncKeyPlatform(key UpstreamSyncKey) string {
+	if key.Group == nil {
+		return ""
+	}
+	return key.Group.Platform
+}
+
+func accountSourceLabel(account *Account) string {
+	if account == nil || account.Extra == nil {
+		return ""
+	}
+	label, _ := account.Extra[UpstreamSyncAccountSourceLabelExtraKey].(string)
+	return strings.TrimSpace(label)
+}
+
+func (s *UpstreamSyncService) rememberAccountSourceLabel(ctx context.Context, account *Account, source string) {
+	source = strings.TrimSpace(source)
+	if s == nil || s.admin == nil || account == nil || source == "" || accountSourceLabel(account) == source {
+		return
+	}
+	_ = s.admin.UpdateAccountExtra(ctx, account.ID, map[string]any{
+		UpstreamSyncAccountSourceLabelExtraKey: source,
+	})
+}
+
+func upstreamSyncTextHasURL(text string) bool {
+	lower := strings.ToLower(text)
+	return strings.Contains(lower, "://") || strings.Contains(lower, "www.")
+}
+
+// upstreamSyncAccountNames 分开管理员来源标记和用户可见名称。
+// 用户可见名称只带前缀和平台，不带站点地址、成本或加价算法。
+func upstreamSyncAccountNames(cfg *UpstreamSyncConfig, key UpstreamSyncKey, platform string) (string, string) {
+	source := strings.TrimSpace(key.Name)
+	baseURL := ""
+	prefix := ""
+	if cfg != nil {
+		baseURL = cfg.BaseURL
+		prefix = cfg.Prefix
+	}
+	neutral := strings.TrimSpace(platform)
+	if neutral == "" {
+		neutral = "通道"
+	}
+	visible := source
+	if visible == "" || len(detectUpstreamSyncLeaks(visible, baseURL)) > 0 || upstreamSyncTextHasURL(visible) {
+		visible = neutral
+	}
+	name := upstreamSyncPrefixedName(prefix, visible)
+	if len(detectUpstreamSyncLeaks(name, baseURL)) > 0 || upstreamSyncTextHasURL(name) {
+		name = upstreamSyncPrefixedName(prefix, neutral)
+	}
+	id := strconv.FormatInt(key.ID, 10)
+	if id != "0" && !strings.Contains(name, "#"+id) {
+		name = name + " #" + id
+	}
+	return name, source
 }
 
 // upstreamSyncGroupNameScore 比较分组名，忽略已有的 [前缀]。

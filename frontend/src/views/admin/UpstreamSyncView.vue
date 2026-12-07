@@ -315,6 +315,15 @@
             {{ backfilling ? t('admin.upstreamSync.config.backfilling') : t('admin.upstreamSync.config.backfill') }}
           </button>
         </div>
+        <div
+          v-if="missingPrefixCount"
+          class="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-950/30 dark:text-amber-100"
+        >
+          <p>{{ t('admin.upstreamSync.config.prefixPrompt', { count: missingPrefixCount }) }}</p>
+          <button class="btn btn-secondary mt-2" :disabled="backfilling" @click="handleBackfill">
+            {{ backfilling ? t('admin.upstreamSync.config.backfilling') : t('admin.upstreamSync.config.backfill') }}
+          </button>
+        </div>
         <p v-if="!links.length" class="mt-3 text-sm text-gray-500 dark:text-gray-400">
           {{ t('admin.upstreamSync.config.noLinks') }}
         </p>
@@ -563,7 +572,7 @@
           >
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <span class="font-medium text-gray-900 dark:text-white">{{ item.upstream_key_name }}</span>
+                <span class="font-medium text-gray-900 dark:text-white">{{ item.customer_name || item.local_account_name || '—' }}</span>
                 <span class="ml-2 rounded px-2 py-0.5 text-xs" :class="actionBadgeClass(item.action)">
                   {{ actionLabel(item.action) }}
                 </span>
@@ -576,6 +585,10 @@
                 {{ t('admin.upstreamSync.groups.include') }}
               </label>
             </div>
+            <p v-if="item.source_label" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.upstreamSync.accounts.sourceLabel') }}: {{ item.source_label }}
+              · {{ t('admin.upstreamSync.accounts.sourceLabelHint') }}
+            </p>
             <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
               <template v-if="item.local_account_id">
                 {{ t('admin.upstreamSync.accounts.local') }}: {{ item.local_account_name }}（#{{
@@ -858,6 +871,7 @@ const savingConfig = ref(false)
 const recalculating = ref(false)
 const backfilling = ref(false)
 const links = ref<UpstreamSyncLinkView[]>([])
+const missingPrefixCount = computed(() => links.value.filter((link) => !link.has_prefix).length)
 const pendingModels = ref<UpstreamSyncPendingModel[]>([])
 const priceDocument = ref('')
 const pricePreview = ref<UpstreamSyncPendingPricePreview | null>(null)

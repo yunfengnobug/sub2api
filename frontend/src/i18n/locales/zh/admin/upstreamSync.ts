@@ -57,6 +57,7 @@ export default {
       backfilling: '正在补前缀...',
       noLinks: '这个上游还没有映射分组。',
       missingPrefix: '缺少前缀',
+      prefixPrompt: '还有 {count} 个已映射分组没有前缀。补上之后，用户看到的名称会带上这个标记。',
       statusLine: '最近同步 {last}，下次 {next}。可自动应用 {safe} 项，需人工确认 {manual} 项。',
       lastError: '最近一次错误',
       failureNotice: '定时同步已连续失败 {count} 次。{error}'
@@ -186,6 +187,9 @@ export default {
     },
     accounts: {
       matchedBy: '匹配方式',
+      customerName: '用户可见名称',
+      sourceLabel: '管理员来源标记',
+      sourceLabelHint: '只在管理后台显示，不会出现在用户看到的名称里。',
       local: '本地账号',
       notCreated: '本地尚未创建',
       targetGroup: '目标分组',
