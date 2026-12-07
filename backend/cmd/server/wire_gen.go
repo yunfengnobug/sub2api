@@ -295,7 +295,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	upstreamSyncService := service.NewUpstreamSyncService(settingRepository, secretEncryptor, adminService, channelService, channelRepository, db)
 	upstreamSyncHandler := admin.NewUpstreamSyncHandler(upstreamSyncService)
 	easyUpstreamService := service.NewEasyUpstreamService(adminService, channelService)
-	easyUpstreamHandler := admin.NewEasyUpstreamHandler(easyUpstreamService)
+	easyUpstreamHandler := admin.NewEasyUpstreamHandler(easyUpstreamService, upstreamSyncService)
 	upstreamBillingProbeService := service.ProvideUpstreamBillingProbeService(accountRepository, accountTestService, settingService, leaderLockCache, db)
 	openCodeGoUsageService := service.ProvideOpenCodeGoUsageService(accountRepository, httpUpstream, settingService, leaderLockCache, db)
 	idempotencyCoordinator := service.ProvideIdempotencyCoordinator(idempotencyRepository, configConfig)

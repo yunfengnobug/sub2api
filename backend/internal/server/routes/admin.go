@@ -157,6 +157,8 @@ func registerUpstreamSyncRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		easyUpstream.GET("/platforms", h.Admin.EasyUpstream.Platforms)
 		easyUpstream.POST("/preview", h.Admin.EasyUpstream.Preview)
 		easyUpstream.POST("/apply", h.Admin.EasyUpstream.Apply)
+		easyUpstream.POST("/onboard", h.Admin.EasyUpstream.Onboard)
+		easyUpstream.POST("/confirm", h.Admin.EasyUpstream.Confirm)
 	}
 }
 
