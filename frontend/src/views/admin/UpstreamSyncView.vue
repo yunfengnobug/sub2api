@@ -114,6 +114,30 @@
               {{ recalculating ? t('admin.upstreamSync.config.recalculating') : t('admin.upstreamSync.config.recalculate') }}
             </button>
           </div>
+          <div class="md:col-span-2">
+            <div class="mb-1 flex items-center justify-between gap-2">
+              <span class="text-sm text-gray-600 dark:text-gray-300">{{ t('admin.upstreamSync.config.overrides') }}</span>
+              <button type="button" class="btn btn-secondary" @click="addMarkupOverride">
+                {{ t('admin.upstreamSync.config.addOverride') }}
+              </button>
+            </div>
+            <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.upstreamSync.config.overridesHint') }}</p>
+            <div
+              v-for="(row, index) in configForm.markup_overrides"
+              :key="index"
+              class="mt-2 grid gap-2 md:grid-cols-[10rem_1fr_8rem_auto]"
+            >
+              <select v-model="row.scope" class="input">
+                <option value="platform">{{ t('admin.upstreamSync.config.overridePlatform') }}</option>
+                <option value="model">{{ t('admin.upstreamSync.config.overrideModel') }}</option>
+              </select>
+              <input v-model="row.match" class="input" :placeholder="t('admin.upstreamSync.config.overrideMatch')" />
+              <input v-model.number="row.markup" type="number" min="1" step="0.01" class="input" />
+              <button type="button" class="btn btn-secondary" @click="removeMarkupOverride(index)">
+                {{ t('admin.upstreamSync.config.removeOverride') }}
+              </button>
+            </div>
+          </div>
           <div>
             <label class="mb-1 block text-sm text-gray-600 dark:text-gray-300">
               {{ t('admin.upstreamSync.config.adminLabel') }}
@@ -762,6 +786,7 @@ import upstreamSyncAPI, {
   type UpstreamSyncConfigView,
   type UpstreamSyncGroupItem,
   type UpstreamSyncLinkView,
+  type UpstreamSyncMarkupOverride,
   type UpstreamSyncPendingModel,
   type UpstreamSyncPendingPricePreview,
   type UpstreamSyncPlan,
@@ -824,6 +849,7 @@ const configForm = reactive({
   password: '',
   api_keys: '',
   markup: 1.5,
+  markup_overrides: [] as UpstreamSyncMarkupOverride[],
   sync_mode: 'manual' as SyncMode,
   auto_apply: false
 })
@@ -951,6 +977,7 @@ function fillConfigForm() {
   configForm.base_url = current?.base_url ?? ''
   configForm.email = current?.email ?? ''
   configForm.markup = current?.markup ?? 1.5
+  configForm.markup_overrides = (current?.markup_overrides || []).map((row) => ({ ...row }))
   configForm.password = ''
   configForm.api_keys = ''
   configForm.sync_mode = asSyncMode(current?.sync_mode)
@@ -963,6 +990,14 @@ async function loadLinks() {
   } catch {
     links.value = []
   }
+}
+
+function addMarkupOverride() {
+  configForm.markup_overrides.push({ scope: 'platform', match: '', markup: configForm.markup || 1.5 })
+}
+
+function removeMarkupOverride(index: number) {
+  configForm.markup_overrides.splice(index, 1)
 }
 
 function onSelectUpstream() {
@@ -1079,6 +1114,7 @@ function startNewUpstream() {
   configForm.base_url = ''
   configForm.email = ''
   configForm.markup = 1.5
+  configForm.markup_overrides = []
   configForm.password = ''
   configForm.api_keys = ''
   configForm.sync_mode = 'manual'
@@ -1120,6 +1156,7 @@ async function handleSaveUpstream() {
       password: configForm.password || undefined,
       ...(apiKeys.length ? { api_keys: apiKeys } : {}),
       markup: configForm.markup,
+      markup_overrides: configForm.markup_overrides,
       sync_mode: configForm.sync_mode,
       auto_apply: configForm.auto_apply
     })
@@ -1239,7 +1276,11 @@ function onGroupActionChange(item: UpstreamSyncGroupItem) {
 async function handleRecalculate() {
   recalculating.value = true
   try {
-    const data = await upstreamSyncAPI.recalculate(selectedUpstreamId.value || undefined, configForm.markup)
+    const data = await upstreamSyncAPI.recalculate(
+      selectedUpstreamId.value || undefined,
+      configForm.markup,
+      configForm.markup_overrides
+    )
     plan.value = data
     if (data.pending_models) pendingModels.value = data.pending_models
     seedDecisions(data)

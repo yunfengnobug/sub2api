@@ -16,6 +16,15 @@ export default {
       markupHint: 'Customer price = upstream list price × upstream group rate × this markup. Use 1 to sell at the list price. The channel keeps the list price.',
       recalculate: 'Preview with this markup',
       recalculating: 'Recalculating...',
+      overrides: 'Markup overrides',
+      overridesHint:
+        'Override the global markup for a platform or a model wildcard. Model patterns use *. Recalculate the preview before applying. Overrides are not written into customer-facing names.',
+      overridePlatform: 'Platform',
+      overrideModel: 'Model wildcard',
+      overrideMatch: 'Platform or model pattern',
+      overrideMarkup: 'Markup',
+      addOverride: 'Add row',
+      removeOverride: 'Remove',
       prefix: 'Upstream prefix',
       prefixHint:
         '2-12 letters, digits, underscores or hyphens. New group names are prefixed with [prefix] so multiple upstreams stay distinguishable.',

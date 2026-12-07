@@ -7,6 +7,12 @@
 
 import { apiClient } from '../client'
 
+export interface UpstreamSyncMarkupOverride {
+  scope: 'platform' | 'model'
+  match: string
+  markup: number
+}
+
 export interface UpstreamSyncConfigView {
   id: string
   name: string
@@ -18,6 +24,7 @@ export interface UpstreamSyncConfigView {
   has_api_key?: boolean
   api_key_count?: number
   markup: number
+  markup_overrides?: UpstreamSyncMarkupOverride[]
   updated_at: string
   sync_mode?: string
   auto_apply?: boolean
@@ -44,6 +51,7 @@ export interface UpstreamSyncConfigInput {
   password?: string
   api_keys?: string[]
   markup?: number
+  markup_overrides?: UpstreamSyncMarkupOverride[]
   sync_mode?: 'manual' | 'daily' | 'hourly'
   auto_apply?: boolean
 }
@@ -439,10 +447,14 @@ export async function apply(payload: UpstreamSyncApplyRequest): Promise<Upstream
   return data
 }
 
-export async function recalculate(upstreamId: string | undefined, markup: number): Promise<UpstreamSyncPlan> {
+export async function recalculate(
+  upstreamId: string | undefined,
+  markup: number,
+  markupOverrides?: UpstreamSyncMarkupOverride[]
+): Promise<UpstreamSyncPlan> {
   const { data } = await apiClient.post<UpstreamSyncPlan>(
     '/admin/upstream-sync/recalculate',
-    { upstream_id: upstreamId, markup },
+    { upstream_id: upstreamId, markup, markup_overrides: markupOverrides ?? [] },
     { timeout: SYNC_TIMEOUT }
   )
   return data

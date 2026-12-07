@@ -304,18 +304,36 @@ func (s *UpstreamSyncService) Preview(ctx context.Context, upstreamID string) (*
 	return s.previewWithConfig(ctx, cfg)
 }
 
-// Recalculate 用一份尚未保存的加价倍率重新预览，不改已保存的配置。
-func (s *UpstreamSyncService) Recalculate(ctx context.Context, upstreamID string, markup float64) (*UpstreamSyncPlan, error) {
-	if err := validateUpstreamSyncMarkup(markup); err != nil {
-		return nil, err
-	}
+// Recalculate 用一份尚未保存的加价倍率和覆盖表重新预览，不改已保存的配置。
+func (s *UpstreamSyncService) Recalculate(ctx context.Context, upstreamID string, markup float64, overrides []UpstreamSyncMarkupOverride) (*UpstreamSyncPlan, error) {
 	cfg, err := s.resolveUpstream(ctx, upstreamID)
 	if err != nil {
 		return nil, err
 	}
+	cloned, err := upstreamSyncConfigForRecalculate(cfg, markup, overrides)
+	if err != nil {
+		return nil, err
+	}
+	return s.previewWithConfig(ctx, cloned)
+}
+
+func upstreamSyncConfigForRecalculate(cfg *UpstreamSyncConfig, markup float64, overrides []UpstreamSyncMarkupOverride) (*UpstreamSyncConfig, error) {
+	if cfg == nil {
+		cfg = &UpstreamSyncConfig{}
+	}
+	if err := validateUpstreamSyncMarkup(markup); err != nil {
+		return nil, err
+	}
 	cloned := *cfg
 	cloned.Markup = markup
-	return s.previewWithConfig(ctx, &cloned)
+	if overrides != nil {
+		normalized, err := normalizeMarkupOverrides(overrides)
+		if err != nil {
+			return nil, err
+		}
+		cloned.MarkupOverrides = normalized
+	}
+	return &cloned, nil
 }
 
 func (s *UpstreamSyncService) previewWithConfig(ctx context.Context, cfg *UpstreamSyncConfig) (*UpstreamSyncPlan, error) {

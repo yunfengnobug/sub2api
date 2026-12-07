@@ -158,14 +158,15 @@ func (h *UpstreamSyncHandler) Apply(c *gin.Context) {
 // Recalculate 用尚未保存的加价倍率重新预览。
 func (h *UpstreamSyncHandler) Recalculate(c *gin.Context) {
 	var req struct {
-		UpstreamID string  `json:"upstream_id"`
-		Markup     float64 `json:"markup"`
+		UpstreamID      string                               `json:"upstream_id"`
+		Markup          float64                              `json:"markup"`
+		MarkupOverrides []service.UpstreamSyncMarkupOverride `json:"markup_overrides"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "请求参数错误："+err.Error())
 		return
 	}
-	plan, err := h.syncService.Recalculate(c.Request.Context(), req.UpstreamID, req.Markup)
+	plan, err := h.syncService.Recalculate(c.Request.Context(), req.UpstreamID, req.Markup, req.MarkupOverrides)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
