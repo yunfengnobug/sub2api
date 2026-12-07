@@ -103,6 +103,13 @@ export default {
       plazaOn: 'The model plaza is enabled.',
       plazaOff: 'The model plaza is off, so models were discovered from keys and groups.',
       pricingPending: 'Prices are pending review. Confirming will not write empty prices onto channels.',
+      pendingAutoApplyHint:
+        'While prices are still pending, a schedule cannot fill them. It only piles up items that need a person. Leave automatic apply off.',
+      pendingAutoApplyPrompt:
+        'Prices for this upstream are still pending. Automatic apply will not fill them. It only leaves items that need a person.',
+      pendingAutoApplyAck: 'I know prices are still pending and still want automatic apply',
+      pendingAutoApplyAckRequired:
+        'Prices are still pending. Turn automatic apply off, or explicitly confirm that you want it on.',
       pricingChannels: 'Prices come from the list prices on usable channels.',
       pricingPlaza: 'Prices come from the model plaza list prices.',
       unnamed: 'Unnamed group',
