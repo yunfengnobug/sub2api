@@ -1,3 +1,4 @@
+// Leftover copy from the old quick-setup page. The screen now lives in upstream admin, and these keys are unused.
 export default {
   easyUpstream: {
     title: 'Easy Upstream Setup',
