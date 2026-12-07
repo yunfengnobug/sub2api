@@ -387,7 +387,7 @@
             {{
               t('admin.upstreamSync.config.statusLine', {
                 last: currentUpstream.last_sync_at || '—',
-                next: currentUpstream.next_run_at || '—'
+                next: formatNextRun(currentUpstream)
               })
             }}
           </p>
@@ -1033,6 +1033,23 @@ function textChangeRows(item: UpstreamSyncGroupItem) {
     rows.push({ field: 'description', from: text.current_description, to: text.suggested_description })
   }
   return rows
+}
+
+function formatNextRun(upstream: { next_run_at?: string; sync_mode?: string } | null | undefined): string {
+  if (!upstream?.next_run_at) return '—'
+  if (upstream.sync_mode !== 'daily') return upstream.next_run_at
+  const date = new Date(upstream.next_run_at)
+  if (Number.isNaN(date.getTime())) return upstream.next_run_at
+  const formatted = new Intl.DateTimeFormat('sv-SE', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23'
+  }).format(date)
+  return t('admin.upstreamSync.config.nextRunShanghai', { time: formatted })
 }
 
 function formatValue(value: unknown): string {

@@ -165,12 +165,22 @@ func upstreamSyncDue(mode string, _, next *time.Time, now time.Time) bool {
 	return true
 }
 
+func upstreamSyncShanghai() *time.Location {
+	loc, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil || loc == nil {
+		return time.FixedZone("Asia/Shanghai", 8*3600)
+	}
+	return loc
+}
+
 func nextUpstreamSyncRun(mode string, now time.Time) time.Time {
 	switch mode {
 	case UpstreamSyncModeHourly:
 		return now.Add(time.Hour).Truncate(time.Hour)
 	case UpstreamSyncModeDaily:
-		next := time.Date(now.Year(), now.Month(), now.Day(), 3, 0, 0, 0, now.Location())
+		loc := upstreamSyncShanghai()
+		local := now.In(loc)
+		next := time.Date(local.Year(), local.Month(), local.Day(), 3, 0, 0, 0, loc)
 		if !next.After(now) {
 			next = next.AddDate(0, 0, 1)
 		}
