@@ -15,7 +15,6 @@ import (
 )
 
 const (
-	upstreamSyncPricingPlaza       = "plaza"
 	upstreamSyncPricingChannels    = "channels"
 	upstreamSyncPricingPlaceholder = "placeholder"
 	upstreamSyncPricingStatusList  = "list"
@@ -48,9 +47,10 @@ type upstreamSyncDiscoveredChannel struct {
 
 // discoverUpstream 登录（或只用 API Key）后拉取分组、模型与价格。
 //
-// 模型广场和可用渠道都不是发现分组的前提。广场开着就用广场价；
-// 关着则用登录会话读取 groups/available 和 groups/rates。还没有可用 Key 的分组会补建一把，
-// 再用这把 Key 读 /v1/models。没有基准价时模型仍列出，但标成待核价，不挡住分组和账号。
+// 模型广场开关只作为状态记录，不决定数据来源，也不请求模型广场。
+// 分组一律来自登录会话的 groups/available 和 groups/rates。
+// 还没有可用 Key 的开放分组会补建一把，再用这把 Key 读 /v1/models。
+// 没有基准价时模型仍列出，但标成待核价，不挡住分组和账号。
 func (s *UpstreamSyncService) discoverUpstream(ctx context.Context, client *upstreamSyncClient, cfg *UpstreamSyncConfig) (*upstreamSyncUpstream, error) {
 	caps := client.probeCapabilities(ctx)
 
@@ -59,22 +59,7 @@ func (s *UpstreamSyncService) discoverUpstream(ctx context.Context, client *upst
 		return nil, err
 	}
 
-	if token != "" && (caps.PlazaEnabled == nil || *caps.PlazaEnabled) {
-		plaza, plazaErr := client.fetchPlaza(ctx, token)
-		if plazaErr == nil && plaza != nil {
-			up := assembleUpstreamFromPlaza(cfg.BaseURL, user, keys, plaza)
-			up.PlazaEnabled = true
-			up.PricingSource = upstreamSyncPricingPlaza
-			return up, nil
-		}
-		if plazaErr != nil && !upstreamSyncPlazaDisabled(plazaErr) && caps.PlazaEnabled != nil && *caps.PlazaEnabled {
-			return nil, plazaErr
-		}
-		off := false
-		caps.PlazaEnabled = &off
-	}
-
-	return s.assembleUpstreamWithoutPlaza(ctx, client, cfg, token, user, keys, caps)
+	return s.assembleUpstreamFromAvailableGroups(ctx, client, cfg, token, user, keys, caps)
 }
 
 func (s *UpstreamSyncService) openUpstreamSession(ctx context.Context, client *upstreamSyncClient, cfg *UpstreamSyncConfig) (string, *UpstreamSyncUser, []UpstreamSyncKey, error) {
@@ -174,74 +159,7 @@ func syntheticUpstreamKeyID(raw string) int64 {
 	return id
 }
 
-func assembleUpstreamFromPlaza(baseURL string, user *UpstreamSyncUser, keys []UpstreamSyncKey, plaza *upstreamSyncPlazaData) *upstreamSyncUpstream {
-	up := &upstreamSyncUpstream{
-		BaseURL: baseURL,
-		Keys:    keys,
-		byID:    map[int64]*upstreamSyncBundle{},
-	}
-	if user != nil {
-		up.User = *user
-	}
-	plazaByID := make(map[int64]UpstreamSyncPlazaGroup, len(plaza.Groups))
-	for _, g := range plaza.Groups {
-		plazaByID[g.ID] = g
-	}
-	for _, k := range keys {
-		groupID := k.GroupID
-		if k.Group != nil && k.Group.ID > 0 {
-			groupID = k.Group.ID
-		}
-		if groupID <= 0 {
-			continue
-		}
-		bundle := up.byID[groupID]
-		if bundle == nil {
-			group := UpstreamSyncGroup{ID: groupID}
-			if k.Group != nil {
-				group = *k.Group
-				group.ID = groupID
-			}
-			if pg, ok := plazaByID[groupID]; ok {
-				if group.Name == "" {
-					group.Name = pg.Name
-				}
-				if group.Description == "" {
-					group.Description = pg.Description
-				}
-				if group.Platform == "" {
-					group.Platform = pg.Platform
-				}
-				if group.RateMultiplier == 0 {
-					group.RateMultiplier = pg.RateMultiplier
-				}
-				if group.SubscriptionType == "" {
-					group.SubscriptionType = pg.SubscriptionType
-				}
-				group.LongContextPricingEnabled = pg.LongContextPricingEnabled
-				models := make([]UpstreamSyncPlazaModel, len(pg.Models))
-				copy(models, pg.Models)
-				for i := range models {
-					if models[i].PricingStatus == "" && upstreamSyncPricingUsable(models[i].Pricing) {
-						models[i].PricingStatus = upstreamSyncPricingPlaza
-					}
-				}
-				bundle = &upstreamSyncBundle{Group: group, Models: models}
-			} else {
-				bundle = &upstreamSyncBundle{Group: group}
-			}
-			up.byID[groupID] = bundle
-			up.Bundles = append(up.Bundles, bundle)
-		}
-		bundle.Keys = append(bundle.Keys, k)
-	}
-	sort.SliceStable(up.Bundles, func(i, j int) bool {
-		return up.Bundles[i].Group.ID < up.Bundles[j].Group.ID
-	})
-	return up
-}
-
-func (s *UpstreamSyncService) assembleUpstreamWithoutPlaza(
+func (s *UpstreamSyncService) assembleUpstreamFromAvailableGroups(
 	ctx context.Context,
 	client *upstreamSyncClient,
 	cfg *UpstreamSyncConfig,
@@ -250,11 +168,15 @@ func (s *UpstreamSyncService) assembleUpstreamWithoutPlaza(
 	keys []UpstreamSyncKey,
 	caps upstreamSyncCapabilities,
 ) (*upstreamSyncUpstream, error) {
+	plazaOn := false
+	if caps.PlazaEnabled != nil {
+		plazaOn = *caps.PlazaEnabled
+	}
 	up := &upstreamSyncUpstream{
 		BaseURL:       cfg.BaseURL,
 		Keys:          keys,
 		byID:          map[int64]*upstreamSyncBundle{},
-		PlazaEnabled:  false,
+		PlazaEnabled:  plazaOn,
 		PricingSource: upstreamSyncPricingPlaceholder,
 	}
 	if user != nil {

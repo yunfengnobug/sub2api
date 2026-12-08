@@ -295,7 +295,7 @@ func (s *UpstreamSyncService) listAllAccounts(ctx context.Context) ([]Account, e
 
 // Preview 拉取上游并生成分组 / 账号 / 模型 / 定价 / 广场的差异计划。
 //
-// 广场关闭时，发现过程会为还没有可用 Key 的开放分组在上游补建一把 Key，否则无法读取模型目录。
+// 发现不读取模型广场。无论广场开关开还是关，都会读取可用分组，并为还没有可用 Key 的开放分组补建一把 Key。
 // 除此之外，本地只更新「上游缺失计数」；计数用于区分「上游真的删了分组」与「上游接口抽风」，
 // 必须连续两次缺失才会建议停用。
 func (s *UpstreamSyncService) Preview(ctx context.Context, upstreamID string) (*UpstreamSyncPlan, error) {
@@ -445,7 +445,7 @@ func (s *UpstreamSyncService) previewWithConfig(ctx context.Context, cfg *Upstre
 	plan.PendingModels = collectUpstreamSyncPendingModels(up, plan)
 	plan.Warnings = collectPlanWarnings(plan, up, local, cfg)
 	if up.PricingSource == upstreamSyncPricingPlaceholder {
-		plan.Warnings = append(plan.Warnings, "上游未开启模型广场，也没有可用渠道价。模型已列出，价格标为待核价，补价前不会写入渠道")
+		plan.Warnings = append(plan.Warnings, "没有可用渠道价。模型已列出，价格标为待核价，补价前不会写入渠道")
 	}
 	s.rememberUpstreamStatus(ctx, cfg.ID, &UpstreamSyncUpstreamStatus{
 		ReplacePendingModels: true,
