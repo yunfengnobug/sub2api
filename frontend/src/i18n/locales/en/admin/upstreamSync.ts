@@ -42,7 +42,7 @@ export default {
       autoApply: 'On the schedule, apply safe price, model, and key changes automatically',
       apiKeys: 'API keys',
       apiKeysHint:
-        'One key per line. When the model plaza is off, these keys are used to discover models and groups. Leave this empty to keep the saved keys; a new list replaces them. Keys are never shown to customers.',
+        'One key per line. These keys can be used with a login to read the model catalog. Leave this empty to keep the saved keys; a new list replaces them. Keys are never shown to customers.',
       apiKeysKept: '{count} saved, leave empty to keep them',
       addUpstream: 'Add upstream',
       deleteUpstream: 'Delete this upstream',
@@ -84,7 +84,7 @@ export default {
       description:
         'Enter the site address and either a login or API keys. The system discovers groups, models, and prices; after you confirm, it creates the prefixed groups and records them for sync.',
       apiKeysHint:
-        'One key per line. When the model plaza is off, these keys discover models, and they can be used together with a login. Keys are stored and never shown to customers.',
+        'One key per line. These keys can be used with a login to read the model catalog. Keys are stored and never shown to customers.',
       prefixPlaceholder: 'Leave empty to assign UP1, UP2, and so on',
       prefixHint: 'Appears at the start of customer-facing group names, for example [UP1] DeepSeek lane. Do not enter a domain.',
       adminLabelPlaceholder: 'Admins only; never shown to customers',
@@ -100,8 +100,8 @@ export default {
       modelsColumn: 'Models',
       rateColumn: 'Target rate',
       summary: 'Prefix [{prefix}], markup {markup}. {groups} groups, {models} models, {keys} keys.',
-      plazaOn: 'The model plaza is enabled.',
-      plazaOff: 'The model plaza is off, so models were discovered from keys and groups.',
+      plazaOn: 'The model plaza is enabled. Discovery does not read plaza data.',
+      plazaOff: 'The model plaza is off. Discovery does not read plaza data.',
       pricingPending: 'Prices are pending review. Confirming will not write empty prices onto channels.',
       pendingAutoApplyHint:
         'While prices are still pending, a schedule cannot fill them. It only piles up items that need a person. Leave automatic apply off.',
@@ -111,7 +111,7 @@ export default {
       pendingAutoApplyAckRequired:
         'Prices are still pending. Turn automatic apply off, or explicitly confirm that you want it on.',
       pricingChannels: 'Prices come from the list prices on usable channels.',
-      pricingPlaza: 'Prices come from the model plaza list prices.',
+      pricingPlaza: 'Prices use group rates and the model catalog. Missing channel prices stay pending.',
       unnamed: 'Unnamed group',
       actionUnmapped: 'Create',
       actionClaim: 'Bind existing group {name}',

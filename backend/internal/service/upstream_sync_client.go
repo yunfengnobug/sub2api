@@ -21,7 +21,8 @@ const upstreamSyncMaxKeys = 500
 
 // upstreamSyncClient 上游 Sub2API 站点的只读客户端。
 //
-// 只使用「用户态」接口：登录、我的 key 列表、模型广场、/v1/models。
+// 只使用「用户态」接口：登录、我的 key 列表、可用分组、/v1/models。
+// 不请求模型广场，广场开关不参与发现。
 // 不依赖上游管理员权限，因此普通上游账号即可完成同步。
 type upstreamSyncClient struct {
 	baseURL string
@@ -54,11 +55,6 @@ type upstreamSyncKeysData struct {
 	Page     int               `json:"page"`
 	PageSize int               `json:"page_size"`
 	Pages    int               `json:"pages"`
-}
-
-type upstreamSyncPlazaData struct {
-	Description string                   `json:"description"`
-	Groups      []UpstreamSyncPlazaGroup `json:"groups"`
 }
 
 // request 发起一次上游请求并把 data 解码到 out。
@@ -168,26 +164,6 @@ func (c *upstreamSyncClient) createKey(ctx context.Context, token, name string, 
 		return nil, err
 	}
 	return &created, nil
-}
-
-// fetchPlaza 拉取上游模型广场（分组 + 模型 + 基准价）。
-func (c *upstreamSyncClient) fetchPlaza(ctx context.Context, token string) (*upstreamSyncPlazaData, error) {
-	var data upstreamSyncPlazaData
-	if err := c.request(ctx, http.MethodGet, "/api/v1/model-plaza", token, nil, &data); err != nil {
-		return nil, err
-	}
-	return &data, nil
-}
-
-// upstreamSyncPlazaDisabled 判断错误是不是「广场没开」，而不是网络或鉴权故障。
-func upstreamSyncPlazaDisabled(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "http 404") ||
-		strings.Contains(msg, "not enabled") ||
-		strings.Contains(msg, "model plaza")
 }
 
 // 平台相关的 base_url / User-Agent 规则见 upstream_sync_platform.go。

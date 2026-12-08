@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -37,8 +38,8 @@ func TestDiscoverUpstreamPlazaOffUsesModelsAndGroupRate(t *testing.T) {
 				"page": 1, "pages": 1,
 			})
 		case r.URL.Path == "/api/v1/model-plaza":
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"code":404,"message":"Model plaza is not enabled"}`))
+			t.Errorf("discovery must not call /api/v1/model-plaza")
+			http.NotFound(w, r)
 		case r.URL.Path == "/api/v1/groups/available":
 			writeUpstreamEnvelope(w, []any{map[string]any{
 				"id": 3, "name": "DeepSeek 通道", "platform": "deepseek", "rate_multiplier": 0.1,
@@ -111,8 +112,8 @@ func TestDiscoverUpstreamUsesChannelPricesWhenPlazaOff(t *testing.T) {
 				}},
 			})
 		case "/api/v1/model-plaza":
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"code":404,"message":"Model plaza is not enabled"}`))
+			t.Errorf("discovery must not call /api/v1/model-plaza")
+			http.NotFound(w, r)
 		case "/api/v1/groups/available":
 			writeUpstreamEnvelope(w, []any{})
 		case "/api/v1/groups/rates":
@@ -149,7 +150,9 @@ func TestDiscoverUpstreamUsesChannelPricesWhenPlazaOff(t *testing.T) {
 	require.Equal(t, upstreamSyncPricingChannels, up.Bundles[0].Models[0].PricingStatus)
 }
 
-func TestDiscoverUpstreamKeepsPlazaPrices(t *testing.T) {
+func TestDiscoverUpstreamIgnoresPlazaSwitch(t *testing.T) {
+	var createdGroup int64
+	var sawModels bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -158,24 +161,43 @@ func TestDiscoverUpstreamKeepsPlazaPrices(t *testing.T) {
 		case "/api/v1/auth/login":
 			writeUpstreamEnvelope(w, map[string]any{"access_token": "token-1", "user": map[string]any{"id": 1}})
 		case "/api/v1/keys":
-			writeUpstreamEnvelope(w, map[string]any{
-				"items": []any{map[string]any{
-					"id": 1, "name": "k", "key": "sk-plaza", "group_id": 5, "status": "active",
-					"group": map[string]any{"id": 5, "name": "GPT", "platform": "openai", "rate_multiplier": 1},
-				}},
-			})
+			if r.Method == http.MethodPost {
+				var body struct {
+					Name    string `json:"name"`
+					GroupID int64  `json:"group_id"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Errorf("decode create key body: %v", err)
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				createdGroup = body.GroupID
+				if strings.Contains(body.Name, "http") || strings.Contains(body.Name, "成本") {
+					t.Errorf("created key name leaks: %s", body.Name)
+				}
+				writeUpstreamEnvelope(w, map[string]any{
+					"id": 21, "name": body.Name, "key": "sk-group-5", "group_id": body.GroupID, "status": "active",
+				})
+				return
+			}
+			writeUpstreamEnvelope(w, map[string]any{"items": []any{}, "page": 1, "pages": 1})
 		case "/api/v1/model-plaza":
-			writeUpstreamEnvelope(w, map[string]any{
-				"groups": []any{map[string]any{
-					"id": 5, "name": "GPT", "platform": "openai", "rate_multiplier": 1,
-					"models": []any{map[string]any{
-						"name": "gpt-4.1", "platform": "openai",
-						"pricing": map[string]any{"billing_mode": "token", "input_price": 1e-6},
-					}},
-				}},
+			t.Errorf("discovery must not call /api/v1/model-plaza")
+			http.NotFound(w, r)
+		case "/api/v1/groups/available":
+			writeUpstreamEnvelope(w, []any{
+				map[string]any{"id": 5, "name": "GPT", "platform": "openai", "rate_multiplier": 1, "status": "active"},
+				map[string]any{"id": 6, "name": "停用", "platform": "openai", "rate_multiplier": 1, "status": "disabled"},
 			})
+		case "/api/v1/groups/rates":
+			writeUpstreamEnvelope(w, map[string]any{"5": 1})
 		case "/v1/models":
-			t.Errorf("plaza-on discovery must not call /v1/models")
+			sawModels = true
+			if r.Header.Get("Authorization") != "Bearer sk-group-5" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-4.1"}]}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -187,10 +209,15 @@ func TestDiscoverUpstreamKeepsPlazaPrices(t *testing.T) {
 		BaseURL: srv.URL, Email: "operator@example.com", PasswordCipher: "hex:736563726574",
 	})
 	require.NoError(t, err)
+	require.True(t, sawModels)
 	require.True(t, up.PlazaEnabled)
-	require.Equal(t, upstreamSyncPricingPlaza, up.PricingSource)
+	require.Equal(t, upstreamSyncPricingPlaceholder, up.PricingSource)
+	require.Equal(t, int64(5), createdGroup)
+	require.Len(t, up.Bundles, 1)
+	require.Equal(t, int64(5), up.Bundles[0].Group.ID)
 	require.Equal(t, "gpt-4.1", up.Bundles[0].Models[0].Name)
-	require.True(t, upstreamSyncPricingUsable(up.Bundles[0].Models[0].Pricing))
+	require.Equal(t, upstreamSyncPricingPlaceholder, up.Bundles[0].Models[0].PricingStatus)
+	require.False(t, upstreamSyncPricingUsable(up.Bundles[0].Models[0].Pricing))
 }
 
 func TestDiscoverUpstreamPlazaOffUsesAvailableGroupsWhenNoKeysExist(t *testing.T) {
@@ -236,8 +263,8 @@ func TestDiscoverUpstreamPlazaOffUsesAvailableGroupsWhenNoKeysExist(t *testing.T
 				"page": 1, "pages": 1,
 			})
 		case "/api/v1/model-plaza":
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"code":404,"message":"Model plaza is not enabled"}`))
+			t.Errorf("discovery must not call /api/v1/model-plaza")
+			http.NotFound(w, r)
 		case "/api/v1/groups/available":
 			writeUpstreamEnvelope(w, []any{
 				map[string]any{"id": 3, "name": "DeepSeek 通道", "platform": "deepseek", "rate_multiplier": 0.1, "status": "active"},

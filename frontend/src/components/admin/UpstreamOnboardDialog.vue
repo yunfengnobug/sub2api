@@ -121,7 +121,7 @@
           <template v-else-if="plan.upstream.pricing_source === 'channels'">
             {{ t('admin.upstreamSync.onboard.pricingChannels') }}
           </template>
-          <template v-else>{{ t('admin.upstreamSync.onboard.pricingPlaza') }}</template>
+          <template v-else>{{ t('admin.upstreamSync.onboard.pricingPending') }}</template>
         </p>
         <div
           v-if="pendingPrices"
