@@ -152,9 +152,10 @@ func (s *UpstreamSyncService) GetState(ctx context.Context) (*UpstreamSyncState,
 }
 
 type upstreamSyncBundle struct {
-	Group  UpstreamSyncGroup
-	Models []UpstreamSyncPlazaModel
-	Keys   []UpstreamSyncKey
+	Group   UpstreamSyncGroup
+	Models  []UpstreamSyncPlazaModel
+	Keys    []UpstreamSyncKey
+	KeyNote string
 }
 
 type upstreamSyncUpstream struct {
@@ -294,8 +295,9 @@ func (s *UpstreamSyncService) listAllAccounts(ctx context.Context) ([]Account, e
 
 // Preview 拉取上游并生成分组 / 账号 / 模型 / 定价 / 广场的差异计划。
 //
-// 除了同步状态里的「上游缺失计数」外不写任何数据；计数用于区分「上游真的删了分组」
-// 与「上游接口抽风」，必须连续两次缺失才会建议停用。
+// 广场关闭时，发现过程会为还没有可用 Key 的开放分组在上游补建一把 Key，否则无法读取模型目录。
+// 除此之外，本地只更新「上游缺失计数」；计数用于区分「上游真的删了分组」与「上游接口抽风」，
+// 必须连续两次缺失才会建议停用。
 func (s *UpstreamSyncService) Preview(ctx context.Context, upstreamID string) (*UpstreamSyncPlan, error) {
 	cfg, err := s.resolveUpstream(ctx, upstreamID)
 	if err != nil {
@@ -486,6 +488,9 @@ func buildGroupItem(
 		TargetRate:      upstreamSyncTargetRate(cfg, bundle.Group),
 		ModelCount:      len(bundle.Models),
 		KeyCount:        len(bundle.Keys),
+	}
+	if note := strings.TrimSpace(bundle.KeyNote); note != "" {
+		item.Warnings = append(item.Warnings, note)
 	}
 
 	// 本地未适配的平台一律 fail-loud：既不新建分组 / 渠道 / 账号，也不改动已有绑定。

@@ -158,6 +158,18 @@ func (c *upstreamSyncClient) listKeys(ctx context.Context, token string) ([]Upst
 	return keys, nil
 }
 
+// createKey 在上游为指定分组补一把 Key。请求体与本仓库 POST /api/v1/keys 一致：name + group_id。
+func (c *upstreamSyncClient) createKey(ctx context.Context, token, name string, groupID int64) (*UpstreamSyncKey, error) {
+	var created UpstreamSyncKey
+	if err := c.request(ctx, http.MethodPost, "/api/v1/keys", token, map[string]any{
+		"name":     name,
+		"group_id": groupID,
+	}, &created); err != nil {
+		return nil, err
+	}
+	return &created, nil
+}
+
 // fetchPlaza 拉取上游模型广场（分组 + 模型 + 基准价）。
 func (c *upstreamSyncClient) fetchPlaza(ctx context.Context, token string) (*upstreamSyncPlazaData, error) {
 	var data upstreamSyncPlazaData
