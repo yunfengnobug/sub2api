@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -72,23 +73,26 @@ func (s *UpstreamSyncService) syncUpstreamOnSchedule(ctx context.Context, cfg *U
 		ok := false
 		retry := now.Add(10 * time.Minute)
 		s.rememberUpstreamStatus(ctx, cfg.ID, &UpstreamSyncUpstreamStatus{
-			AuthOK:    &ok,
-			LastError: err.Error(),
-			NextRunAt: &retry,
+			AuthOK:       &ok,
+			LastError:    err.Error(),
+			NextRunAt:    &retry,
+			TouchFailure: true,
 		})
 		return
 	}
-	req, safe, manual := buildSafeAutoApply(plan)
+	req, counts := buildSafeAutoApply(plan)
 	if cfg.AutoApply && (len(req.Groups) > 0 || len(req.Accounts) > 0) {
 		if _, err := s.Apply(ctx, req); err != nil {
 			ok := false
 			s.rememberUpstreamStatus(ctx, cfg.ID, &UpstreamSyncUpstreamStatus{
 				AuthOK:        &ok,
 				LastError:     err.Error(),
-				PendingSafe:   safe,
-				PendingManual: manual,
+				PendingSafe:   counts.AutoPrice,
+				PendingText:   counts.PendingText,
+				PendingManual: counts.Manual,
 				LastSyncAt:    &now,
 				NextRunAt:     &next,
+				TouchFailure:  true,
 			})
 			return
 		}
@@ -99,11 +103,41 @@ func (s *UpstreamSyncService) syncUpstreamOnSchedule(ctx context.Context, cfg *U
 		LastError:     "",
 		PricingSource: plan.Upstream.PricingSource,
 		PlazaEnabled:  boolPtr(plan.Upstream.PlazaEnabled),
-		PendingSafe:   safe,
-		PendingManual: manual,
+		PendingSafe:   counts.AutoPrice,
+		PendingText:   counts.PendingText,
+		PendingManual: counts.Manual,
 		LastSyncAt:    &now,
 		NextRunAt:     &next,
+		TouchSuccess:  true,
+		LastSummary:   upstreamSyncScheduleSummary(cfg.AutoApply, counts),
 	})
+}
+
+func upstreamSyncScheduleSummary(autoApply bool, counts upstreamSyncAutoCounts) string {
+	if !autoApply && counts.AutoPrice == 0 && counts.PendingText == 0 && counts.Manual == 0 {
+		return ""
+	}
+	priceLabel := "可自动改价"
+	if autoApply {
+		priceLabel = "已自动改价"
+	}
+	summary := fmt.Sprintf("%s %d 项，仍待确认文案 %d 项", priceLabel, counts.AutoPrice, counts.PendingText)
+	if counts.Manual > 0 {
+		summary += fmt.Sprintf("，另有 %d 项需人工处理", counts.Manual)
+	}
+	return summary
+}
+
+// upstreamSyncFailureNotice 只在管理后台展示，不发邮件。
+func upstreamSyncFailureNotice(failures int, lastError string) string {
+	msg := strings.TrimSpace(lastError)
+	if len([]rune(msg)) > 240 {
+		msg = string([]rune(msg)[:240])
+	}
+	if msg == "" {
+		return fmt.Sprintf("定时同步已连续失败 %d 次", failures)
+	}
+	return fmt.Sprintf("定时同步已连续失败 %d 次：%s", failures, msg)
 }
 
 // ApplySafe 只写入安全差异，新建分组、停用和文案仍留在预览里。
@@ -112,7 +146,7 @@ func (s *UpstreamSyncService) ApplySafe(ctx context.Context, upstreamID string) 
 	if err != nil {
 		return nil, err
 	}
-	req, _, _ := buildSafeAutoApply(plan)
+	req, _ := buildSafeAutoApply(plan)
 	if len(req.Groups) == 0 && len(req.Accounts) == 0 {
 		return &UpstreamSyncApplyResult{Groups: []UpstreamSyncApplyOutcome{}, Accounts: []UpstreamSyncApplyOutcome{}}, nil
 	}
@@ -131,12 +165,22 @@ func upstreamSyncDue(mode string, _, next *time.Time, now time.Time) bool {
 	return true
 }
 
+func upstreamSyncShanghai() *time.Location {
+	loc, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil || loc == nil {
+		return time.FixedZone("Asia/Shanghai", 8*3600)
+	}
+	return loc
+}
+
 func nextUpstreamSyncRun(mode string, now time.Time) time.Time {
 	switch mode {
 	case UpstreamSyncModeHourly:
 		return now.Add(time.Hour).Truncate(time.Hour)
 	case UpstreamSyncModeDaily:
-		next := time.Date(now.Year(), now.Month(), now.Day(), 3, 0, 0, 0, now.Location())
+		loc := upstreamSyncShanghai()
+		local := now.In(loc)
+		next := time.Date(local.Year(), local.Month(), local.Day(), 3, 0, 0, 0, loc)
 		if !next.After(now) {
 			next = next.AddDate(0, 0, 1)
 		}

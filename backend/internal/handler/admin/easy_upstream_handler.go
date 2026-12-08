@@ -1,6 +1,8 @@
 package admin
 
 import (
+	"net/http"
+
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
@@ -26,34 +28,19 @@ func (h *EasyUpstreamHandler) Platforms(c *gin.Context) {
 	response.Success(c, service.EasyUpstreamPlatforms())
 }
 
-// Preview 演练：只校验并说明将要做什么，不写库。
+// Preview 已停用。分组创建只走 Onboard 和 Confirm，避免两套语义。
 func (h *EasyUpstreamHandler) Preview(c *gin.Context) {
-	var req service.EasyUpstreamInput
-	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "请求参数错误："+err.Error())
-		return
-	}
-	out, err := h.svc.Preview(c.Request.Context(), &req)
-	if err != nil {
-		response.BadRequest(c, err.Error())
-		return
-	}
-	response.Success(c, out)
+	easyUpstreamGone(c)
 }
 
-// Apply 落地配置。
+// Apply 已停用。分组创建只走 Onboard 和 Confirm，避免两套语义。
 func (h *EasyUpstreamHandler) Apply(c *gin.Context) {
-	var req service.EasyUpstreamInput
-	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "请求参数错误："+err.Error())
-		return
-	}
-	out, err := h.svc.Apply(c.Request.Context(), &req)
-	if err != nil {
-		response.BadRequest(c, err.Error())
-		return
-	}
-	response.Success(c, out)
+	easyUpstreamGone(c)
+}
+
+func easyUpstreamGone(c *gin.Context) {
+	c.Header("Deprecation", "true")
+	response.Error(c, http.StatusGone, "该接口已停用。请使用上游管理中的接入确认，分组只从那里创建。")
 }
 
 // Onboard 保存上游档案并返回发现结果，尚未创建分组。

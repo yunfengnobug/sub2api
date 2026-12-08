@@ -101,6 +101,20 @@ func buildFirstRunApply(plan *UpstreamSyncPlan, smoke *bool) *UpstreamSyncApplyR
 	for _, item := range plan.Groups {
 		switch item.Action {
 		case "unmapped":
+			if cand, ok := upstreamSyncPickClaim(item.Candidates); ok {
+				id := cand.LocalGroupID
+				req.Groups = append(req.Groups, UpstreamSyncGroupDecision{
+					UpstreamGroupID: item.UpstreamGroupID,
+					Action:          "update",
+					LocalGroupID:    &id,
+					Name:            cand.Name,
+					Description:     cand.Description,
+					SyncModels:      true,
+					SyncPricing:     true,
+					ConfirmText:     false,
+				})
+				continue
+			}
 			name := strings.TrimSpace(item.Text.SuggestedName)
 			if name == "" {
 				continue

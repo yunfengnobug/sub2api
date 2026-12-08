@@ -2,15 +2,23 @@ package service
 
 import "strings"
 
+// upstreamSyncAutoCounts 把自动改价和待确认文案分开计数。
+// 倍率与标价仍会写入，文案保持原样，直到管理员确认。
+type upstreamSyncAutoCounts struct {
+	AutoPrice   int
+	PendingText int
+	Manual      int
+}
+
 // buildSafeAutoApply 选出可以自动写入的差异。
 //
 // 可以自动做的：已映射分组的倍率与标价、有标价的新模型、Key 轮换和地址修正。
-// 必须等人确认的：新建或删除分组、停用、文案、下线模型、未适配平台、新账号。
-func buildSafeAutoApply(plan *UpstreamSyncPlan) (*UpstreamSyncApplyRequest, int, int) {
+// 文案不覆盖。下线模型、新建、删除、停用、未适配平台和新账号仍留给人工。
+func buildSafeAutoApply(plan *UpstreamSyncPlan) (*UpstreamSyncApplyRequest, upstreamSyncAutoCounts) {
 	off := false
 	req := &UpstreamSyncApplyRequest{SmokeTest: &off}
 	if plan == nil {
-		return req, 0, 0
+		return req, upstreamSyncAutoCounts{}
 	}
 	req.UpstreamID = plan.UpstreamID
 
@@ -27,16 +35,13 @@ func buildSafeAutoApply(plan *UpstreamSyncPlan) (*UpstreamSyncApplyRequest, int,
 		}
 	}
 
-	safe, manual := 0, 0
+	var counts upstreamSyncAutoCounts
 	for _, item := range plan.Groups {
 		switch item.Action {
 		case "update", "unchanged":
 			if item.LocalGroupID == nil {
-				manual++
+				counts.Manual++
 				continue
-			}
-			if item.Text.NeedsConfirm || removed[item.UpstreamGroupID] > 0 {
-				manual++
 			}
 			syncModels := added[item.UpstreamGroupID] > 0 && removed[item.UpstreamGroupID] == 0
 			syncPricing := pricingChanged[item.UpstreamGroupID] || item.Action == "update"
@@ -53,16 +58,24 @@ func buildSafeAutoApply(plan *UpstreamSyncPlan) (*UpstreamSyncApplyRequest, int,
 				SyncPricing:     syncPricing,
 				ConfirmText:     false,
 			})
-			safe++
+			if syncPricing {
+				counts.AutoPrice++
+			}
+			if item.Text.NeedsConfirm {
+				counts.PendingText++
+			}
+			if removed[item.UpstreamGroupID] > 0 {
+				counts.Manual++
+			}
 		default:
-			manual++
+			counts.Manual++
 		}
 	}
 	for _, item := range plan.Accounts {
 		switch item.Action {
 		case "update":
 			if item.LocalAccountID == nil {
-				manual++
+				counts.Manual++
 				continue
 			}
 			req.Accounts = append(req.Accounts, UpstreamSyncAccountDecision{
@@ -70,13 +83,12 @@ func buildSafeAutoApply(plan *UpstreamSyncPlan) (*UpstreamSyncApplyRequest, int,
 				Action:         "update",
 				LocalAccountID: item.LocalAccountID,
 			})
-			safe++
 		case "unchanged":
 		default:
-			manual++
+			counts.Manual++
 		}
 	}
-	return req, safe, manual
+	return req, counts
 }
 
 func upstreamSyncKeyRotated(link *UpstreamSyncAccountLink, raw string) bool {

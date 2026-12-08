@@ -1,3 +1,4 @@
+// 旧的快速接入文案。页面已并入上游管理，这些键不再被界面使用。
 export default {
   easyUpstream: {
     title: '上游快速接入',

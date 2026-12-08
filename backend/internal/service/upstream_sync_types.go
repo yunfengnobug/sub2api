@@ -21,6 +21,8 @@ const (
 	UpstreamSyncAccountUpstreamIDExtraKey = "upstream_sync_upstream_id"
 	// UpstreamSyncAccountDeletedAtExtraKey 账号 extra 中记录的上游删除时间（仅管理员可见）。
 	UpstreamSyncAccountDeletedAtExtraKey = "upstream_sync_deleted_at"
+	// UpstreamSyncAccountSourceLabelExtraKey 账号 extra 中的来源标记，只给管理员看。
+	UpstreamSyncAccountSourceLabelExtraKey = "upstream_sync_source_label"
 	// UpstreamSyncDefaultMarkup 默认加价倍率：本地售价 = 上游成本 × markup。
 	UpstreamSyncDefaultMarkup = 1.5
 	// UpstreamSyncMaxMarkup 加价倍率上限，防止误填导致天价或亏损。
@@ -96,7 +98,11 @@ type UpstreamSyncConfigView struct {
 	LastSyncAt               *time.Time `json:"last_sync_at,omitempty"`
 	NextRunAt                *time.Time `json:"next_run_at,omitempty"`
 	PendingSafe              int        `json:"pending_safe,omitempty"`
+	PendingText              int        `json:"pending_text,omitempty"`
 	PendingManual            int        `json:"pending_manual,omitempty"`
+	ConsecutiveFailures      int        `json:"consecutive_failures,omitempty"`
+	AdminNotice              string     `json:"admin_notice,omitempty"`
+	LastSummary              string     `json:"last_summary,omitempty"`
 }
 
 // UpstreamSyncConfigInput 保存配置的入参；Password 为空表示保留原密码。
@@ -119,16 +125,24 @@ type UpstreamSyncConfigInput struct {
 
 // UpstreamSyncUpstreamStatus 单个上游最近一次探测与定时同步的结果。
 type UpstreamSyncUpstreamStatus struct {
-	PlazaEnabled             *bool      `json:"plaza_enabled,omitempty"`
-	AvailableChannelsEnabled *bool      `json:"available_channels_enabled,omitempty"`
-	AuthOK                   *bool      `json:"auth_ok,omitempty"`
-	LastError                string     `json:"last_error,omitempty"`
-	PricingSource            string     `json:"pricing_source,omitempty"`
-	LastSyncAt               *time.Time `json:"last_sync_at,omitempty"`
-	NextRunAt                *time.Time `json:"next_run_at,omitempty"`
-	PendingSafe              int        `json:"pending_safe"`
-	PendingManual            int        `json:"pending_manual"`
-	UpdatedAt                time.Time  `json:"updated_at"`
+	PlazaEnabled             *bool                      `json:"plaza_enabled,omitempty"`
+	AvailableChannelsEnabled *bool                      `json:"available_channels_enabled,omitempty"`
+	AuthOK                   *bool                      `json:"auth_ok,omitempty"`
+	LastError                string                     `json:"last_error,omitempty"`
+	PricingSource            string                     `json:"pricing_source,omitempty"`
+	LastSyncAt               *time.Time                 `json:"last_sync_at,omitempty"`
+	NextRunAt                *time.Time                 `json:"next_run_at,omitempty"`
+	PendingSafe              int                        `json:"pending_safe"`
+	PendingText              int                        `json:"pending_text"`
+	PendingManual            int                        `json:"pending_manual"`
+	PendingModels            []UpstreamSyncPendingModel `json:"pending_models,omitempty"`
+	ReplacePendingModels     bool                       `json:"-"`
+	ConsecutiveFailures      int                        `json:"consecutive_failures,omitempty"`
+	AdminNotice              string                     `json:"admin_notice,omitempty"`
+	LastSummary              string                     `json:"last_summary,omitempty"`
+	TouchFailure             bool                       `json:"-"`
+	TouchSuccess             bool                       `json:"-"`
+	UpdatedAt                time.Time                  `json:"updated_at"`
 }
 
 // UpstreamSyncStatus 全部上游的运行状态。
@@ -270,6 +284,8 @@ type UpstreamSyncCandidate struct {
 	IsExclusive    bool    `json:"is_exclusive"`
 	Description    string  `json:"description"`
 	RateMultiplier float64 `json:"rate_multiplier"`
+	// HighConfidence 名称、平台或账号地址足够像同一条通道，确认接入时默认绑定而不是新建。
+	HighConfidence bool `json:"high_confidence,omitempty"`
 }
 
 // UpstreamSyncGroupImpact 删除本地分组前必须展示的影响面。
@@ -287,22 +303,23 @@ type UpstreamSyncGroupImpact struct {
 
 // UpstreamSyncGroupItem 分组维度的差异条目。
 type UpstreamSyncGroupItem struct {
-	UpstreamGroupID int64                    `json:"upstream_group_id"`
-	Action          string                   `json:"action"` // create / update / unchanged / unmapped / disable / delete / unsupported
-	Upstream        UpstreamSyncGroup        `json:"upstream"`
-	Markup          float64                  `json:"markup"`
-	TargetRate      float64                  `json:"target_rate"`
-	CurrentRate     *float64                 `json:"current_rate"`
-	LocalGroupID    *int64                   `json:"local_group_id"`
-	LocalChannelID  *int64                   `json:"local_channel_id"`
-	IsExclusive     bool                     `json:"is_exclusive"`
-	ModelCount      int                      `json:"model_count"`
-	KeyCount        int                      `json:"key_count"`
-	Changes         []UpstreamSyncChange     `json:"changes"`
-	Candidates      []UpstreamSyncCandidate  `json:"candidates,omitempty"`
-	Text            UpstreamSyncText         `json:"text"`
-	Impact          *UpstreamSyncGroupImpact `json:"impact,omitempty"`
-	Warnings        []string                 `json:"warnings,omitempty"`
+	UpstreamGroupID  int64                    `json:"upstream_group_id"`
+	Action           string                   `json:"action"` // create / update / unchanged / unmapped / disable / delete / unsupported
+	Upstream         UpstreamSyncGroup        `json:"upstream"`
+	Markup           float64                  `json:"markup"`
+	TargetRate       float64                  `json:"target_rate"`
+	CurrentRate      *float64                 `json:"current_rate"`
+	LocalGroupID     *int64                   `json:"local_group_id"`
+	LocalChannelID   *int64                   `json:"local_channel_id"`
+	IsExclusive      bool                     `json:"is_exclusive"`
+	ModelCount       int                      `json:"model_count"`
+	KeyCount         int                      `json:"key_count"`
+	Changes          []UpstreamSyncChange     `json:"changes"`
+	Candidates       []UpstreamSyncCandidate  `json:"candidates,omitempty"`
+	Text             UpstreamSyncText         `json:"text"`
+	Impact           *UpstreamSyncGroupImpact `json:"impact,omitempty"`
+	Warnings         []string                 `json:"warnings,omitempty"`
+	PlatformVerified bool                     `json:"platform_verified"`
 }
 
 // UpstreamSyncAccountItem 账号（上游 key）维度的差异条目。
@@ -314,6 +331,8 @@ type UpstreamSyncAccountItem struct {
 	UpstreamStatus   string               `json:"upstream_status"`
 	LocalAccountID   *int64               `json:"local_account_id"`
 	LocalAccountName string               `json:"local_account_name"`
+	CustomerName     string               `json:"customer_name,omitempty"`
+	SourceLabel      string               `json:"source_label,omitempty"`
 	LocalGroupIDs    []int64              `json:"local_group_ids"`
 	TargetGroupID    *int64               `json:"target_group_id"`
 	MatchedBy        string               `json:"matched_by"`
@@ -355,11 +374,11 @@ type UpstreamSyncPlazaGroupPreview struct {
 
 // UpstreamSyncUpstreamInfo 上游站点概况。
 type UpstreamSyncUpstreamInfo struct {
-	ID         string           `json:"id"`
-	Name       string           `json:"name"`
-	Prefix     string           `json:"prefix"`
-	BaseURL    string           `json:"base_url"`
-	User       UpstreamSyncUser `json:"user"`
+	ID            string           `json:"id"`
+	Name          string           `json:"name"`
+	Prefix        string           `json:"prefix"`
+	BaseURL       string           `json:"base_url"`
+	User          UpstreamSyncUser `json:"user"`
 	KeyCount      int              `json:"key_count"`
 	GroupCount    int              `json:"group_count"`
 	ModelCount    int              `json:"model_count"`
@@ -377,16 +396,17 @@ type UpstreamSyncLocalGroupRef struct {
 
 // UpstreamSyncPlan 一次预览的完整差异结果。
 type UpstreamSyncPlan struct {
-	GeneratedAt time.Time                       `json:"generated_at"`
-	UpstreamID  string                          `json:"upstream_id"`
-	Prefix      string                          `json:"prefix"`
-	Upstream    UpstreamSyncUpstreamInfo        `json:"upstream"`
-	Markup      float64                         `json:"markup"`
-	Groups      []UpstreamSyncGroupItem         `json:"groups"`
-	Accounts    []UpstreamSyncAccountItem       `json:"accounts"`
-	Models      []UpstreamSyncModelItem         `json:"models"`
-	Pricing     []UpstreamSyncPricingItem       `json:"pricing"`
-	Plaza       []UpstreamSyncPlazaGroupPreview `json:"plaza"`
+	GeneratedAt   time.Time                       `json:"generated_at"`
+	UpstreamID    string                          `json:"upstream_id"`
+	Prefix        string                          `json:"prefix"`
+	Upstream      UpstreamSyncUpstreamInfo        `json:"upstream"`
+	Markup        float64                         `json:"markup"`
+	Groups        []UpstreamSyncGroupItem         `json:"groups"`
+	Accounts      []UpstreamSyncAccountItem       `json:"accounts"`
+	Models        []UpstreamSyncModelItem         `json:"models"`
+	Pricing       []UpstreamSyncPricingItem       `json:"pricing"`
+	Plaza         []UpstreamSyncPlazaGroupPreview `json:"plaza"`
+	PendingModels []UpstreamSyncPendingModel      `json:"pending_models,omitempty"`
 	// LocalGroups 本地分组清单，供「删除分组前迁移 key 与订阅」时选择目标。
 	LocalGroups []UpstreamSyncLocalGroupRef `json:"local_groups,omitempty"`
 	Warnings    []string                    `json:"warnings,omitempty"`

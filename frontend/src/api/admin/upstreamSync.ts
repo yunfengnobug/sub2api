@@ -7,6 +7,12 @@
 
 import { apiClient } from '../client'
 
+export interface UpstreamSyncMarkupOverride {
+  scope: 'platform' | 'model'
+  match: string
+  markup: number
+}
+
 export interface UpstreamSyncConfigView {
   id: string
   name: string
@@ -18,6 +24,7 @@ export interface UpstreamSyncConfigView {
   has_api_key?: boolean
   api_key_count?: number
   markup: number
+  markup_overrides?: UpstreamSyncMarkupOverride[]
   updated_at: string
   sync_mode?: string
   auto_apply?: boolean
@@ -28,7 +35,11 @@ export interface UpstreamSyncConfigView {
   last_sync_at?: string
   next_run_at?: string
   pending_safe?: number
+  pending_text?: number
   pending_manual?: number
+  consecutive_failures?: number
+  admin_notice?: string
+  last_summary?: string
 }
 
 export interface UpstreamSyncConfigInput {
@@ -41,6 +52,7 @@ export interface UpstreamSyncConfigInput {
   password?: string
   api_keys?: string[]
   markup?: number
+  markup_overrides?: UpstreamSyncMarkupOverride[]
   sync_mode?: 'manual' | 'daily' | 'hourly'
   auto_apply?: boolean
 }
@@ -97,6 +109,7 @@ export interface UpstreamSyncCandidate {
   is_exclusive: boolean
   description: string
   rate_multiplier: number
+  high_confidence?: boolean
 }
 
 /** 删除本地分组前的影响面。 */
@@ -126,6 +139,7 @@ export interface UpstreamSyncGroupItem {
   text: UpstreamSyncText
   impact?: UpstreamSyncGroupImpact
   warnings?: string[]
+  platform_verified?: boolean
 }
 
 export interface UpstreamSyncAccountItem {
@@ -137,6 +151,8 @@ export interface UpstreamSyncAccountItem {
   upstream_status: string
   local_account_id: number | null
   local_account_name: string
+  customer_name?: string
+  source_label?: string
   local_group_ids: number[] | null
   target_group_id: number | null
   matched_by: string
@@ -204,7 +220,46 @@ export interface UpstreamSyncPlan {
   pricing: UpstreamSyncPricingItem[]
   plaza: UpstreamSyncPlazaGroupPreview[]
   local_groups?: UpstreamSyncLocalGroupRef[]
+  pending_models?: UpstreamSyncPendingModel[]
   warnings?: string[]
+}
+
+export interface UpstreamSyncPendingModel {
+  model: string
+  platform?: string
+  upstream_group_id: number
+  upstream_group_name?: string
+  local_group_id?: number
+  local_channel_id?: number
+  local_group_name?: string
+  writable: boolean
+}
+
+export interface UpstreamSyncPendingPriceList {
+  upstream_id: string
+  pricing_source?: string
+  models: UpstreamSyncPendingModel[]
+}
+
+export interface UpstreamSyncPendingPriceRow {
+  model: string
+  platform?: string
+  upstream_group_id?: number
+  local_group_name?: string
+  local_channel_id?: number
+  status: string
+  message?: string
+  billing_mode?: string
+  input_price?: number
+  output_price?: number
+  per_request_price?: number
+}
+
+export interface UpstreamSyncPendingPricePreview {
+  rows: UpstreamSyncPendingPriceRow[]
+  writable: number
+  rejected: number
+  applied?: number
 }
 
 export interface UpstreamSyncTestResult {
@@ -396,10 +451,14 @@ export async function apply(payload: UpstreamSyncApplyRequest): Promise<Upstream
   return data
 }
 
-export async function recalculate(upstreamId: string | undefined, markup: number): Promise<UpstreamSyncPlan> {
+export async function recalculate(
+  upstreamId: string | undefined,
+  markup: number,
+  markupOverrides?: UpstreamSyncMarkupOverride[]
+): Promise<UpstreamSyncPlan> {
   const { data } = await apiClient.post<UpstreamSyncPlan>(
     '/admin/upstream-sync/recalculate',
-    { upstream_id: upstreamId, markup },
+    { upstream_id: upstreamId, markup, markup_overrides: markupOverrides ?? [] },
     { timeout: SYNC_TIMEOUT }
   )
   return data
@@ -418,6 +477,35 @@ export async function generatePriceText(
   return data
 }
 
+export async function listPendingPrices(upstreamId?: string): Promise<UpstreamSyncPendingPriceList> {
+  const { data } = await apiClient.get<UpstreamSyncPendingPriceList>('/admin/upstream-sync/pending-prices', {
+    params: upstreamId ? { upstream_id: upstreamId } : undefined
+  })
+  return data
+}
+
+export async function previewPendingPrices(
+  upstreamId: string | undefined,
+  document: string
+): Promise<UpstreamSyncPendingPricePreview> {
+  const { data } = await apiClient.post<UpstreamSyncPendingPricePreview>('/admin/upstream-sync/pending-prices/preview', {
+    upstream_id: upstreamId,
+    document
+  })
+  return data
+}
+
+export async function applyPendingPrices(
+  upstreamId: string | undefined,
+  document: string
+): Promise<UpstreamSyncPendingPricePreview> {
+  const { data } = await apiClient.post<UpstreamSyncPendingPricePreview>('/admin/upstream-sync/pending-prices/apply', {
+    upstream_id: upstreamId,
+    document
+  })
+  return data
+}
+
 const upstreamSyncAPI = {
   listUpstreams,
   saveUpstream,
@@ -430,7 +518,10 @@ const upstreamSyncAPI = {
   recalculate,
   applySafe,
   apply,
-  generatePriceText
+  generatePriceText,
+  listPendingPrices,
+  previewPendingPrices,
+  applyPendingPrices
 }
 
 export default upstreamSyncAPI

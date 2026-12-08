@@ -88,6 +88,9 @@
         <input v-model="form.auto_apply" type="checkbox" />
         {{ t('admin.upstreamSync.config.autoApply') }}
       </label>
+      <p class="text-xs text-amber-800 dark:text-amber-200">
+        {{ t('admin.upstreamSync.onboard.pendingAutoApplyHint') }}
+      </p>
 
       <div>
         <button type="button" class="btn btn-secondary" :disabled="discovering || confirming" @click="handleDiscover">
@@ -120,6 +123,26 @@
           </template>
           <template v-else>{{ t('admin.upstreamSync.onboard.pricingPlaza') }}</template>
         </p>
+        <div
+          v-if="pendingPrices"
+          class="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100"
+        >
+          <p>{{ t('admin.upstreamSync.onboard.pendingAutoApplyPrompt') }}</p>
+          <label v-if="form.auto_apply" class="mt-2 flex items-center gap-2">
+            <input v-model="pendingPriceAck" type="checkbox" />
+            {{ t('admin.upstreamSync.onboard.pendingAutoApplyAck') }}
+          </label>
+        </div>
+        <div
+          v-if="unverifiedPlatforms.length"
+          class="mt-3 rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-800 dark:border-red-700 dark:bg-red-950/40 dark:text-red-100"
+        >
+          <p>{{ t('admin.upstreamSync.config.unverifiedPlatforms', { platforms: unverifiedPlatforms.join('、') }) }}</p>
+          <label class="mt-2 flex items-center gap-2">
+            <input v-model="unverifiedAck" type="checkbox" />
+            {{ t('admin.upstreamSync.config.unverifiedAck') }}
+          </label>
+        </div>
         <ul v-if="plan.warnings?.length" class="mt-3 space-y-1 text-sm text-amber-700 dark:text-amber-300">
           <li v-for="(warning, i) in plan.warnings" :key="i">{{ warning }}</li>
         </ul>
@@ -142,7 +165,7 @@
                 <td class="py-2 pr-4 text-gray-900 dark:text-white">
                   {{ group.text.suggested_name || group.text.current_name || t('admin.upstreamSync.onboard.unnamed') }}
                 </td>
-                <td class="py-2 pr-4">{{ actionLabel(group.action) }}</td>
+                <td class="py-2 pr-4">{{ decisionLabel(group) }}</td>
                 <td class="py-2 pr-4">{{ group.model_count }}</td>
                 <td class="py-2">{{ group.target_rate }}</td>
               </tr>
@@ -153,7 +176,7 @@
           <button
             type="button"
             class="btn btn-primary"
-            :disabled="confirming || discovering || !upstreamId"
+            :disabled="confirming || discovering || !upstreamId || pendingAutoApplyBlocked || (unverifiedPlatforms.length > 0 && !unverifiedAck)"
             @click="handleConfirm"
           >
             {{ confirming ? t('admin.upstreamSync.onboard.confirming') : t('admin.upstreamSync.onboard.confirm') }}
@@ -186,13 +209,15 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import easyUpstreamAPI, {
   type EasyUpstreamConfirmResult,
   type EasyUpstreamOnboardResult
 } from '@/api/admin/easyUpstream'
+import { unverifiedPlatformNames } from '@/views/admin/upstreamSyncDisplay'
+import upstreamSyncAPI from '@/api/admin/upstreamSync'
 
 const props = defineProps<{ show: boolean }>()
 const emit = defineEmits<{
@@ -213,8 +238,8 @@ function emptyForm() {
     prefix: '',
     admin_label: '',
     markup: '1.5',
-    sync_mode: 'daily' as SyncMode,
-    auto_apply: true
+    sync_mode: 'manual' as SyncMode,
+    auto_apply: false
   }
 }
 
@@ -224,8 +249,16 @@ const confirming = ref(false)
 const smokeTest = ref(false)
 const error = ref('')
 const plan = ref<EasyUpstreamOnboardResult['plan'] | null>(null)
+const decisions = ref<EasyUpstreamOnboardResult['decisions'] | null>(null)
 const upstreamId = ref('')
 const result = ref<EasyUpstreamConfirmResult | null>(null)
+const unverifiedAck = ref(false)
+const pendingPriceAck = ref(false)
+const unverifiedPlatforms = computed(() => unverifiedPlatformNames(plan.value?.groups))
+const pendingPrices = computed(() => plan.value?.upstream?.pricing_source === 'placeholder')
+const pendingAutoApplyBlocked = computed(
+  () => Boolean(pendingPrices.value && form.value.auto_apply && !pendingPriceAck.value)
+)
 
 watch(
   () => props.show,
@@ -233,6 +266,7 @@ watch(
     if (!open && result.value) {
       form.value = emptyForm()
       plan.value = null
+      decisions.value = null
       result.value = null
       error.value = ''
       upstreamId.value = ''
@@ -240,6 +274,14 @@ watch(
     }
   }
 )
+
+function decisionLabel(group: EasyUpstreamOnboardResult['plan']['groups'][number]) {
+  const decision = decisions.value?.groups?.find((item) => item.upstream_group_id === group.upstream_group_id)
+  if (group.action === 'unmapped' && decision?.action === 'update' && decision.name) {
+    return t('admin.upstreamSync.onboard.actionClaim', { name: decision.name })
+  }
+  return actionLabel(group.action)
+}
 
 function actionLabel(action: string) {
   switch (action) {
@@ -292,6 +334,14 @@ async function handleDiscover() {
     })
     upstreamId.value = out.config?.id || out.plan?.upstream_id || ''
     plan.value = out.plan
+    decisions.value = out.decisions
+    if (!form.value.prefix.trim() && out.config?.prefix) {
+      form.value.prefix = out.config.prefix
+    }
+    if (out.plan?.upstream?.pricing_source === 'placeholder' && form.value.auto_apply && !pendingPriceAck.value) {
+      const turnedOff = await saveAutoApply(false)
+      if (turnedOff) form.value.auto_apply = false
+    }
     if (upstreamId.value) emit('connected', upstreamId.value)
   } catch (e: unknown) {
     plan.value = null
@@ -301,9 +351,38 @@ async function handleDiscover() {
   }
 }
 
+async function saveAutoApply(enabled: boolean): Promise<boolean> {
+  if (!upstreamId.value) return false
+  const markup = Number(form.value.markup)
+  try {
+    await upstreamSyncAPI.saveUpstream({
+      id: upstreamId.value,
+      base_url: form.value.base_url.trim(),
+      email: form.value.email.trim(),
+      prefix: form.value.prefix.trim(),
+      admin_label: form.value.admin_label.trim(),
+      markup: Number.isFinite(markup) ? markup : 1.5,
+      sync_mode: form.value.sync_mode,
+      auto_apply: enabled
+    })
+    return true
+  } catch (e: unknown) {
+    error.value = errorMessage(e, t('admin.upstreamSync.onboard.pendingAutoApplyAckRequired'))
+    return false
+  }
+}
+
 async function handleConfirm() {
   if (!upstreamId.value) return
+  if (pendingAutoApplyBlocked.value) {
+    error.value = t('admin.upstreamSync.onboard.pendingAutoApplyAckRequired')
+    return
+  }
   error.value = ''
+  if (pendingPrices.value && form.value.auto_apply && pendingPriceAck.value) {
+    const kept = await saveAutoApply(true)
+    if (!kept) return
+  }
   confirming.value = true
   try {
     result.value = await easyUpstreamAPI.confirm(upstreamId.value, smokeTest.value)

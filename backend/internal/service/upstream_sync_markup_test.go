@@ -7,6 +7,32 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestUpstreamSyncConfigForRecalculateUsesUnsavedOverrides(t *testing.T) {
+	original := &UpstreamSyncConfig{
+		Markup: 1.5,
+		MarkupOverrides: []UpstreamSyncMarkupOverride{{
+			Scope:  UpstreamSyncMarkupScopePlatform,
+			Match:  PlatformOpenAI,
+			Markup: 2,
+		}},
+	}
+	cloned, err := upstreamSyncConfigForRecalculate(original, 1.2, []UpstreamSyncMarkupOverride{{
+		Scope:  UpstreamSyncMarkupScopeModel,
+		Match:  "gpt-*",
+		Markup: 3,
+	}})
+	require.NoError(t, err)
+	require.InDelta(t, 1.2, cloned.Markup, 1e-9)
+	require.Len(t, cloned.MarkupOverrides, 1)
+	require.Equal(t, "gpt-*", cloned.MarkupOverrides[0].Match)
+	require.InDelta(t, 1.5, original.Markup, 1e-9)
+	require.InDelta(t, 2, original.MarkupOverrides[0].Markup, 1e-9)
+
+	cleared, err := upstreamSyncConfigForRecalculate(original, 1.2, []UpstreamSyncMarkupOverride{})
+	require.NoError(t, err)
+	require.Empty(t, cleared.MarkupOverrides)
+}
+
 func TestSaveUpstreamAllowsMarkupOne(t *testing.T) {
 	svc := &UpstreamSyncService{
 		settings:  &upstreamSyncMemSettings{values: map[string]string{}},

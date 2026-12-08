@@ -74,8 +74,8 @@ describe('UpstreamOnboardDialog', () => {
     expect(mocks.onboard).toHaveBeenCalledWith(
       expect.objectContaining({
         base_url: 'https://relay.example.test',
-        sync_mode: 'daily',
-        auto_apply: true,
+        sync_mode: 'manual',
+        auto_apply: false,
         markup: 1.5
       })
     )

@@ -114,6 +114,8 @@ export interface EasyUpstreamOnboardGroup {
   model_count: number
   target_rate: number
   warnings?: string[]
+  platform_verified?: boolean
+  upstream?: { platform?: string }
   text: {
     suggested_name: string
     current_name: string
@@ -166,11 +168,13 @@ export const easyUpstreamAPI = {
     return res.data?.data ?? res.data ?? []
   },
 
+  /** @deprecated 已停用。分组创建只走 onboard / confirm。 */
   async preview(input: EasyUpstreamInput): Promise<EasyUpstreamPreview> {
     const res = await apiClient.post('/admin/easy-upstream/preview', input)
     return res.data?.data ?? res.data
   },
 
+  /** @deprecated 已停用。分组创建只走 onboard / confirm。 */
   async apply(input: EasyUpstreamInput): Promise<EasyUpstreamResult> {
     const res = await apiClient.post('/admin/easy-upstream/apply', input)
     return res.data?.data ?? res.data

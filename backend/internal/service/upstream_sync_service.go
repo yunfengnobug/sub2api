@@ -152,9 +152,10 @@ func (s *UpstreamSyncService) GetState(ctx context.Context) (*UpstreamSyncState,
 }
 
 type upstreamSyncBundle struct {
-	Group  UpstreamSyncGroup
-	Models []UpstreamSyncPlazaModel
-	Keys   []UpstreamSyncKey
+	Group   UpstreamSyncGroup
+	Models  []UpstreamSyncPlazaModel
+	Keys    []UpstreamSyncKey
+	KeyNote string
 }
 
 type upstreamSyncUpstream struct {
@@ -294,8 +295,9 @@ func (s *UpstreamSyncService) listAllAccounts(ctx context.Context) ([]Account, e
 
 // Preview 拉取上游并生成分组 / 账号 / 模型 / 定价 / 广场的差异计划。
 //
-// 除了同步状态里的「上游缺失计数」外不写任何数据；计数用于区分「上游真的删了分组」
-// 与「上游接口抽风」，必须连续两次缺失才会建议停用。
+// 广场关闭时，发现过程会为还没有可用 Key 的开放分组在上游补建一把 Key，否则无法读取模型目录。
+// 除此之外，本地只更新「上游缺失计数」；计数用于区分「上游真的删了分组」与「上游接口抽风」，
+// 必须连续两次缺失才会建议停用。
 func (s *UpstreamSyncService) Preview(ctx context.Context, upstreamID string) (*UpstreamSyncPlan, error) {
 	cfg, err := s.resolveUpstream(ctx, upstreamID)
 	if err != nil {
@@ -304,18 +306,36 @@ func (s *UpstreamSyncService) Preview(ctx context.Context, upstreamID string) (*
 	return s.previewWithConfig(ctx, cfg)
 }
 
-// Recalculate 用一份尚未保存的加价倍率重新预览，不改已保存的配置。
-func (s *UpstreamSyncService) Recalculate(ctx context.Context, upstreamID string, markup float64) (*UpstreamSyncPlan, error) {
-	if err := validateUpstreamSyncMarkup(markup); err != nil {
-		return nil, err
-	}
+// Recalculate 用一份尚未保存的加价倍率和覆盖表重新预览，不改已保存的配置。
+func (s *UpstreamSyncService) Recalculate(ctx context.Context, upstreamID string, markup float64, overrides []UpstreamSyncMarkupOverride) (*UpstreamSyncPlan, error) {
 	cfg, err := s.resolveUpstream(ctx, upstreamID)
 	if err != nil {
 		return nil, err
 	}
+	cloned, err := upstreamSyncConfigForRecalculate(cfg, markup, overrides)
+	if err != nil {
+		return nil, err
+	}
+	return s.previewWithConfig(ctx, cloned)
+}
+
+func upstreamSyncConfigForRecalculate(cfg *UpstreamSyncConfig, markup float64, overrides []UpstreamSyncMarkupOverride) (*UpstreamSyncConfig, error) {
+	if cfg == nil {
+		cfg = &UpstreamSyncConfig{}
+	}
+	if err := validateUpstreamSyncMarkup(markup); err != nil {
+		return nil, err
+	}
 	cloned := *cfg
 	cloned.Markup = markup
-	return s.previewWithConfig(ctx, &cloned)
+	if overrides != nil {
+		normalized, err := normalizeMarkupOverrides(overrides)
+		if err != nil {
+			return nil, err
+		}
+		cloned.MarkupOverrides = normalized
+	}
+	return &cloned, nil
 }
 
 func (s *UpstreamSyncService) previewWithConfig(ctx context.Context, cfg *UpstreamSyncConfig) (*UpstreamSyncPlan, error) {
@@ -422,10 +442,16 @@ func (s *UpstreamSyncService) previewWithConfig(ctx context.Context, cfg *Upstre
 	plan.Accounts = buildAccountItems(up, local, state, groupItemByUpstreamID, cfg)
 	plan.Plaza = buildPlazaPreview(plan, local)
 	plan.LocalGroups = buildLocalGroupRefs(local)
+	plan.PendingModels = collectUpstreamSyncPendingModels(up, plan)
 	plan.Warnings = collectPlanWarnings(plan, up, local, cfg)
 	if up.PricingSource == upstreamSyncPricingPlaceholder {
 		plan.Warnings = append(plan.Warnings, "上游未开启模型广场，也没有可用渠道价。模型已列出，价格标为待核价，补价前不会写入渠道")
 	}
+	s.rememberUpstreamStatus(ctx, cfg.ID, &UpstreamSyncUpstreamStatus{
+		ReplacePendingModels: true,
+		PendingModels:        plan.PendingModels,
+		PricingSource:        up.PricingSource,
+	})
 	return plan, nil
 }
 
@@ -463,6 +489,9 @@ func buildGroupItem(
 		ModelCount:      len(bundle.Models),
 		KeyCount:        len(bundle.Keys),
 	}
+	if note := strings.TrimSpace(bundle.KeyNote); note != "" {
+		item.Warnings = append(item.Warnings, note)
+	}
 
 	// 本地未适配的平台一律 fail-loud：既不新建分组 / 渠道 / 账号，也不改动已有绑定。
 	// 兜底猜测 base_url 的后果不是报错，而是静默上线一个必然 404 的账号。
@@ -490,6 +519,7 @@ func buildGroupItem(
 		}
 		return item
 	}
+	item.PlatformVerified = profile.Verified
 	if !profile.Verified {
 		item.Warnings = append(item.Warnings, fmt.Sprintf(
 			"%s 平台的转发参数尚未在生产实测，建议同步时开启冒烟验证",
@@ -552,7 +582,7 @@ func buildGroupItem(
 		UpstreamDescription:  bundle.Group.Description,
 		NeedsConfirm:         true,
 	}
-	item.Candidates = rankGroupCandidates(bundle, local, claimed)
+	item.Candidates = rankGroupCandidates(bundle, local, claimed, cfg.BaseURL)
 	if len(item.Candidates) == 0 {
 		item.Warnings = append(item.Warnings, "未找到可自动匹配的本地分组，请选择「新建分组」或手动指定已有分组")
 	}
@@ -608,7 +638,9 @@ func diffGroupFields(localGroup *Group, bundle *upstreamSyncBundle, targetRate f
 }
 
 // rankGroupCandidates 为未映射的上游分组推荐本地候选分组。
-func rankGroupCandidates(bundle *upstreamSyncBundle, local *upstreamSyncLocal, claimed map[int64]bool) []UpstreamSyncCandidate {
+//
+// 名称、平台和账号地址（base_url 的站点根）都会加分。名称加平台，或账号地址加平台，视为高置信。
+func rankGroupCandidates(bundle *upstreamSyncBundle, local *upstreamSyncLocal, claimed map[int64]bool, siteURL string) []UpstreamSyncCandidate {
 	upstreamModels := make(map[string]struct{}, len(bundle.Models))
 	for _, m := range bundle.Models {
 		upstreamModels[strings.ToLower(m.Name)] = struct{}{}
@@ -645,21 +677,32 @@ func rankGroupCandidates(bundle *upstreamSyncBundle, local *upstreamSyncLocal, c
 				}
 			}
 		}
-		if bundle.Group.Platform != "" && strings.EqualFold(g.Platform, bundle.Group.Platform) {
+		platformMatch := bundle.Group.Platform != "" && strings.EqualFold(g.Platform, bundle.Group.Platform)
+		if platformMatch {
 			score += 0.15
 			if reason == "" {
 				reason = "平台一致"
 			}
 		}
-		if nameSimilarity(g.Name, bundle.Group.Name) > 0 {
-			score += 0.15 * nameSimilarity(g.Name, bundle.Group.Name)
+		nameScore := upstreamSyncGroupNameScore(g.Name, bundle.Group.Name)
+		if nameScore > 0 {
+			score += 0.15 * nameScore
+			if nameScore == 1 {
+				score += 0.4
+			}
 			if reason == "" {
 				reason = "名称相近"
 			}
 		}
+		baseMatch := groupAccountBaseMatches(local, g.ID, siteURL)
+		if baseMatch {
+			score += 0.45
+			reason = "账号地址一致"
+		}
 		if score < 0.2 {
 			continue
 		}
+		exactName := nameScore == 1
 		candidates = append(candidates, UpstreamSyncCandidate{
 			LocalGroupID:   g.ID,
 			Name:           g.Name,
@@ -668,6 +711,7 @@ func rankGroupCandidates(bundle *upstreamSyncBundle, local *upstreamSyncLocal, c
 			IsExclusive:    g.IsExclusive,
 			Description:    g.Description,
 			RateMultiplier: g.RateMultiplier,
+			HighConfidence: (exactName && platformMatch) || (baseMatch && platformMatch) || score >= 0.8,
 		})
 	}
 
@@ -844,6 +888,7 @@ func buildAccountItems(
 	cfg *UpstreamSyncConfig,
 ) []UpstreamSyncAccountItem {
 	items := make([]UpstreamSyncAccountItem, 0, len(up.Keys))
+	claimedAccounts := map[int64]bool{}
 	for _, key := range up.Keys {
 		item := UpstreamSyncAccountItem{
 			UpstreamKeyID:   key.ID,
@@ -869,6 +914,14 @@ func buildAccountItems(
 			matched = local.accountByAPIKey[key.Key]
 			item.MatchedBy = "密钥一致"
 		}
+		if matched != nil {
+			if claimedAccounts[matched.ID] {
+				matched = nil
+				item.MatchedBy = ""
+			} else {
+				claimedAccounts[matched.ID] = true
+			}
+		}
 
 		if groupItem := groupItems[key.GroupID]; groupItem != nil {
 			if groupItem.Action == "unsupported" {
@@ -883,7 +936,26 @@ func buildAccountItems(
 			}
 		}
 
+		if matched == nil && item.TargetGroupID == nil {
+			if groupItem := groupItems[key.GroupID]; groupItem != nil {
+				if cand, ok := upstreamSyncPickClaim(groupItem.Candidates); ok {
+					id := cand.LocalGroupID
+					item.TargetGroupID = &id
+				}
+			}
+		}
+		if matched == nil && item.TargetGroupID != nil {
+			if acc := claimAccountByBase(local, cfg, *item.TargetGroupID, key, claimedAccounts); acc != nil {
+				matched = acc
+				item.MatchedBy = "账号地址"
+				claimedAccounts[acc.ID] = true
+			}
+		}
+
 		if matched == nil {
+			customerName, sourceLabel := upstreamSyncAccountNames(cfg, key, upstreamSyncKeyPlatform(key))
+			item.CustomerName = customerName
+			item.SourceLabel = sourceLabel
 			item.Action = "create"
 			if item.TargetGroupID == nil {
 				item.Warnings = append(item.Warnings, "对应上游分组尚未绑定本地分组，请先处理分组")
@@ -897,12 +969,14 @@ func buildAccountItems(
 		item.LocalAccountName = matched.Name
 		item.LocalGroupIDs = append([]int64(nil), matched.GroupIDs...)
 
-		if key.Name != "" && matched.Name != key.Name {
-			item.Changes = append(item.Changes, UpstreamSyncChange{
-				Field: "name",
-				From:  matched.Name,
-				To:    key.Name,
-			})
+		customerName, sourceLabel := upstreamSyncAccountNames(cfg, key, upstreamSyncKeyPlatform(key))
+		item.CustomerName = customerName
+		item.SourceLabel = sourceLabel
+		if matched != nil {
+			item.CustomerName = matched.Name
+			if label := accountSourceLabel(matched); label != "" {
+				item.SourceLabel = label
+			}
 		}
 		if item.TargetGroupID != nil && !containsInt64(matched.GroupIDs, *item.TargetGroupID) {
 			item.Changes = append(item.Changes, UpstreamSyncChange{
@@ -2043,18 +2117,16 @@ func (s *UpstreamSyncService) applyAccountDecision(
 			outcome.Message = "本地尚未适配该账号的平台（" + upstreamSyncPlatformLabel(platform) + "），已拒绝创建"
 			return outcome
 		}
+		customerName, sourceLabel := upstreamSyncAccountNames(cfg, *key, platform)
 		if dryRun {
 			outcome.Status = "applied"
-			outcome.Message = fmt.Sprintf("演练：将新建账号「%s」并绑定分组 %d", key.Name, groupID)
+			outcome.Message = fmt.Sprintf("演练：将新建账号「%s」并绑定分组 %d", customerName, groupID)
 			return outcome
 		}
 
 		probe := true
 		groupSync := true
-		name := strings.TrimSpace(key.Name)
-		if name == "" {
-			name = "key-" + strconv.FormatInt(key.ID, 10)
-		}
+		name := customerName
 		creds := map[string]any{
 			"api_key": key.Key,
 			// 上游站点前置 Cloudflare，无 User-Agent 的请求会被 error code 1010 拦截；
@@ -2068,15 +2140,19 @@ func (s *UpstreamSyncService) applyAccountDecision(
 			outcome.Message = "无法为平台 " + upstreamSyncPlatformLabel(platform) + " 生成上游地址"
 			return outcome
 		}
+		extra := map[string]any{
+			UpstreamSyncAccountKeyIDExtraKey:      key.ID,
+			UpstreamSyncAccountUpstreamIDExtraKey: cfg.ID,
+		}
+		if sourceLabel != "" {
+			extra[UpstreamSyncAccountSourceLabelExtraKey] = sourceLabel
+		}
 		account, err := s.admin.CreateAccount(ctx, &CreateAccountInput{
-			Name:        name,
-			Platform:    platform,
-			Type:        AccountTypeAPIKey,
-			Credentials: creds,
-			Extra: map[string]any{
-				UpstreamSyncAccountKeyIDExtraKey:      key.ID,
-				UpstreamSyncAccountUpstreamIDExtraKey: cfg.ID,
-			},
+			Name:                  name,
+			Platform:              platform,
+			Type:                  AccountTypeAPIKey,
+			Credentials:           creds,
+			Extra:                 extra,
 			GroupIDs:              []int64{groupID},
 			Concurrency:           10,
 			Priority:              50,
@@ -2129,9 +2205,6 @@ func (s *UpstreamSyncService) applyAccountDecision(
 		}
 
 		input := &UpdateAccountInput{}
-		if name := strings.TrimSpace(key.Name); name != "" && name != account.Name {
-			input.Name = name
-		}
 		if groupID > 0 && !containsInt64(account.GroupIDs, groupID) {
 			groupIDs := []int64{groupID}
 			input.GroupIDs = &groupIDs
@@ -2152,6 +2225,7 @@ func (s *UpstreamSyncService) applyAccountDecision(
 			input.Credentials["api_key"] = key.Key
 		}
 		if input.Name == "" && input.GroupIDs == nil && len(input.Credentials) == 0 {
+			s.rememberAccountSourceLabel(ctx, account, key.Name)
 			outcome.Status = "skipped"
 			outcome.LocalID = &account.ID
 			outcome.Message = "无需更新"
@@ -2171,6 +2245,7 @@ func (s *UpstreamSyncService) applyAccountDecision(
 			KeyFingerprint:  upstreamSyncKeyFingerprint(key.Key),
 			UpdatedAt:       time.Now(),
 		}
+		s.rememberAccountSourceLabel(ctx, updated, key.Name)
 		outcome.Status = "applied"
 		outcome.LocalID = &updated.ID
 		outcome.Message = "已更新账号「" + updated.Name + "」"
@@ -2315,6 +2390,153 @@ func upstreamSyncToInt64(raw any) int64 {
 	default:
 		return 0
 	}
+}
+
+func upstreamSyncKeyPlatform(key UpstreamSyncKey) string {
+	if key.Group == nil {
+		return ""
+	}
+	return key.Group.Platform
+}
+
+func accountSourceLabel(account *Account) string {
+	if account == nil || account.Extra == nil {
+		return ""
+	}
+	label, _ := account.Extra[UpstreamSyncAccountSourceLabelExtraKey].(string)
+	return strings.TrimSpace(label)
+}
+
+func (s *UpstreamSyncService) rememberAccountSourceLabel(ctx context.Context, account *Account, source string) {
+	source = strings.TrimSpace(source)
+	if s == nil || s.admin == nil || account == nil || source == "" || accountSourceLabel(account) == source {
+		return
+	}
+	_ = s.admin.UpdateAccountExtra(ctx, account.ID, map[string]any{
+		UpstreamSyncAccountSourceLabelExtraKey: source,
+	})
+}
+
+func upstreamSyncTextHasURL(text string) bool {
+	lower := strings.ToLower(text)
+	return strings.Contains(lower, "://") || strings.Contains(lower, "www.")
+}
+
+// upstreamSyncAccountNames 分开管理员来源标记和用户可见名称。
+// 用户可见名称只带前缀和平台，不带站点地址、成本或加价算法。
+func upstreamSyncAccountNames(cfg *UpstreamSyncConfig, key UpstreamSyncKey, platform string) (string, string) {
+	source := strings.TrimSpace(key.Name)
+	baseURL := ""
+	prefix := ""
+	if cfg != nil {
+		baseURL = cfg.BaseURL
+		prefix = cfg.Prefix
+	}
+	neutral := strings.TrimSpace(platform)
+	if neutral == "" {
+		neutral = "通道"
+	}
+	visible := source
+	if visible == "" || len(detectUpstreamSyncLeaks(visible, baseURL)) > 0 || upstreamSyncTextHasURL(visible) {
+		visible = neutral
+	}
+	name := upstreamSyncPrefixedName(prefix, visible)
+	if len(detectUpstreamSyncLeaks(name, baseURL)) > 0 || upstreamSyncTextHasURL(name) {
+		name = upstreamSyncPrefixedName(prefix, neutral)
+	}
+	id := strconv.FormatInt(key.ID, 10)
+	if id != "0" && !strings.Contains(name, "#"+id) {
+		name = name + " #" + id
+	}
+	return name, source
+}
+
+// upstreamSyncGroupNameScore 比较分组名，忽略已有的 [前缀]。
+func upstreamSyncGroupNameScore(localName, upstreamName string) float64 {
+	score := nameSimilarity(localName, upstreamName)
+	stripped := nameSimilarity(upstreamSyncStripBracketPrefix(localName), upstreamName)
+	if stripped > score {
+		return stripped
+	}
+	return score
+}
+
+func upstreamSyncStripBracketPrefix(name string) string {
+	name = strings.TrimSpace(name)
+	if !strings.HasPrefix(name, "[") {
+		return name
+	}
+	end := strings.Index(name, "]")
+	if end <= 1 {
+		return name
+	}
+	return strings.TrimSpace(name[end+1:])
+}
+
+func groupAccountBaseMatches(local *upstreamSyncLocal, groupID int64, siteURL string) bool {
+	if local == nil || strings.TrimSpace(siteURL) == "" {
+		return false
+	}
+	for i := range local.accounts {
+		account := &local.accounts[i]
+		if !containsInt64(account.GroupIDs, groupID) {
+			continue
+		}
+		if upstreamSyncAccountBaseMatches(account, siteURL) {
+			return true
+		}
+	}
+	return false
+}
+
+func upstreamSyncAccountBaseMatches(account *Account, siteURL string) bool {
+	if account == nil {
+		return false
+	}
+	base := credentialString(account.Credentials, "base_url")
+	root := strings.TrimRight(strings.ToLower(upstreamSyncSiteRoot(siteURL)), "/")
+	got := strings.TrimRight(strings.ToLower(upstreamSyncSiteRoot(base)), "/")
+	if root == "" || got == "" {
+		return false
+	}
+	return got == root
+}
+
+// upstreamSyncPickClaim 选出唯一的高置信本地分组。两个候选太接近时不自动绑定。
+func upstreamSyncPickClaim(candidates []UpstreamSyncCandidate) (UpstreamSyncCandidate, bool) {
+	if len(candidates) == 0 || !candidates[0].HighConfidence {
+		return UpstreamSyncCandidate{}, false
+	}
+	if len(candidates) > 1 && candidates[1].HighConfidence && candidates[0].Score-candidates[1].Score < 0.15 {
+		return UpstreamSyncCandidate{}, false
+	}
+	return candidates[0], true
+}
+
+func claimAccountByBase(local *upstreamSyncLocal, cfg *UpstreamSyncConfig, groupID int64, key UpstreamSyncKey, claimed map[int64]bool) *Account {
+	if local == nil || cfg == nil || groupID <= 0 {
+		return nil
+	}
+	var found *Account
+	for i := range local.accounts {
+		account := &local.accounts[i]
+		if claimed[account.ID] || !containsInt64(account.GroupIDs, groupID) {
+			continue
+		}
+		if !upstreamSyncAccountBaseMatches(account, cfg.BaseURL) {
+			continue
+		}
+		if account.Extra != nil {
+			if id := upstreamSyncToInt64(account.Extra[UpstreamSyncAccountKeyIDExtraKey]); id > 0 && id != key.ID {
+				continue
+			}
+		}
+		if found != nil {
+			return nil
+		}
+		found = account
+	}
+	return found
 }
 
 func nameSimilarity(a, b string) float64 {

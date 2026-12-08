@@ -34,8 +34,8 @@ type upstreamSyncPublicSettings struct {
 
 type upstreamSyncDiscoveredChannel struct {
 	Platforms []struct {
-		Platform        string `json:"platform"`
-		Groups          []struct {
+		Platform string `json:"platform"`
+		Groups   []struct {
 			ID int64 `json:"id"`
 		} `json:"groups"`
 		SupportedModels []struct {
@@ -48,8 +48,9 @@ type upstreamSyncDiscoveredChannel struct {
 
 // discoverUpstream 登录（或只用 API Key）后拉取分组、模型与价格。
 //
-// 模型广场开着就走广场价；关着则退到 groups/available、groups/rates、
-// 可用渠道，以及用 API Key 调 /v1/models。没有基准价时模型仍列出，但标成待核价。
+// 模型广场和可用渠道都不是发现分组的前提。广场开着就用广场价；
+// 关着则用登录会话读取 groups/available 和 groups/rates。还没有可用 Key 的分组会补建一把，
+// 再用这把 Key 读 /v1/models。没有基准价时模型仍列出，但标成待核价，不挡住分组和账号。
 func (s *UpstreamSyncService) discoverUpstream(ctx context.Context, client *upstreamSyncClient, cfg *UpstreamSyncConfig) (*upstreamSyncUpstream, error) {
 	caps := client.probeCapabilities(ctx)
 
@@ -260,23 +261,34 @@ func (s *UpstreamSyncService) assembleUpstreamWithoutPlaza(
 		up.User = *user
 	}
 
-	available := map[int64]UpstreamSyncGroup{}
+	listed := map[int64]UpstreamSyncGroup{}
+	rates := map[int64]float64{}
 	if token != "" {
 		if groups, err := client.fetchGroupsAvailable(ctx, token); err == nil {
 			for _, g := range groups {
-				available[g.ID] = g
-			}
-		}
-		if rates, err := client.fetchGroupRates(ctx, token); err == nil {
-			for id, rate := range rates {
-				g := available[id]
-				g.ID = id
-				if g.RateMultiplier == 0 && rate > 0 {
-					g.RateMultiplier = rate
+				if g.ID > 0 {
+					listed[g.ID] = g
 				}
-				available[id] = g
 			}
 		}
+		if got, err := client.fetchGroupRates(ctx, token); err == nil {
+			rates = got
+		}
+	}
+	available := make(map[int64]UpstreamSyncGroup, len(listed)+len(rates))
+	for id, g := range listed {
+		if g.RateMultiplier == 0 {
+			if rate := rates[id]; rate > 0 {
+				g.RateMultiplier = rate
+			}
+		}
+		available[id] = g
+	}
+	for id, rate := range rates {
+		if _, ok := available[id]; ok || rate <= 0 {
+			continue
+		}
+		available[id] = UpstreamSyncGroup{ID: id, RateMultiplier: rate}
 	}
 
 	for _, k := range keys {
@@ -320,6 +332,10 @@ func (s *UpstreamSyncService) assembleUpstreamWithoutPlaza(
 			k.Group = &copied
 		}
 		bundle.Keys = append(bundle.Keys, k)
+	}
+	addListedGroupBundles(up, listed, available)
+	if token != "" {
+		provisionMissingUpstreamKeys(ctx, client, cfg, token, up)
 	}
 
 	for _, bundle := range up.Bundles {
@@ -365,6 +381,119 @@ func (s *UpstreamSyncService) assembleUpstreamWithoutPlaza(
 		return up.Bundles[i].Group.ID < up.Bundles[j].Group.ID
 	})
 	return up, nil
+}
+
+func upstreamSyncGroupOpen(group UpstreamSyncGroup) bool {
+	status := strings.TrimSpace(group.Status)
+	return status == "" || strings.EqualFold(status, StatusActive)
+}
+
+func addListedGroupBundles(up *upstreamSyncUpstream, listed, available map[int64]UpstreamSyncGroup) {
+	if up == nil || len(listed) == 0 {
+		return
+	}
+	ids := make([]int64, 0, len(listed))
+	for id := range listed {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	for _, id := range ids {
+		if up.byID[id] != nil {
+			continue
+		}
+		group, ok := available[id]
+		if !ok {
+			group = listed[id]
+		}
+		group.ID = id
+		if !upstreamSyncGroupOpen(group) {
+			continue
+		}
+		if group.RateMultiplier == 0 {
+			group.RateMultiplier = 1
+		}
+		if strings.TrimSpace(group.Name) == "" {
+			group.Name = "分组"
+		}
+		if strings.TrimSpace(group.Status) == "" {
+			group.Status = StatusActive
+		}
+		bundle := &upstreamSyncBundle{Group: group}
+		up.byID[id] = bundle
+		up.Bundles = append(up.Bundles, bundle)
+	}
+}
+
+func bundleHasUsableKey(bundle *upstreamSyncBundle) bool {
+	if bundle == nil {
+		return false
+	}
+	for _, key := range bundle.Keys {
+		if upstreamSyncKeyUsable(key) {
+			return true
+		}
+	}
+	return false
+}
+
+func upstreamSyncKeyUsable(key UpstreamSyncKey) bool {
+	if strings.TrimSpace(key.Key) == "" {
+		return false
+	}
+	status := strings.TrimSpace(key.Status)
+	return status == "" || strings.EqualFold(status, StatusActive)
+}
+
+func upstreamSyncProvisionKeyName(group UpstreamSyncGroup, baseURL string) string {
+	name := strings.TrimSpace(group.Name)
+	if name == "" || upstreamSyncTextHasURL(name) || len(detectUpstreamSyncLeaks(name, baseURL)) > 0 {
+		name = "通道"
+	}
+	if group.ID > 0 {
+		suffix := "#" + strconv.FormatInt(group.ID, 10)
+		if !strings.Contains(name, suffix) {
+			name = name + " " + suffix
+		}
+	}
+	runes := []rune(name)
+	if len(runes) > 64 {
+		name = string(runes[:64])
+	}
+	return strings.TrimSpace(name)
+}
+
+func provisionMissingUpstreamKeys(ctx context.Context, client *upstreamSyncClient, cfg *UpstreamSyncConfig, token string, up *upstreamSyncUpstream) {
+	if client == nil || up == nil || strings.TrimSpace(token) == "" {
+		return
+	}
+	baseURL := ""
+	if cfg != nil {
+		baseURL = cfg.BaseURL
+	}
+	for _, bundle := range up.Bundles {
+		if bundle == nil || !upstreamSyncGroupOpen(bundle.Group) || bundleHasUsableKey(bundle) {
+			continue
+		}
+		name := upstreamSyncProvisionKeyName(bundle.Group, baseURL)
+		created, err := client.createKey(ctx, token, name, bundle.Group.ID)
+		if err != nil || created == nil || created.ID <= 0 || strings.TrimSpace(created.Key) == "" {
+			bundle.KeyNote = "这个分组还没有可用的 Key。已尝试在上游创建，但没有拿到可用的 Key。分组仍会列出，账号要等 Key 就绪后再同步。"
+			continue
+		}
+		created.GroupID = bundle.Group.ID
+		if strings.TrimSpace(created.Name) == "" {
+			created.Name = name
+		}
+		if strings.TrimSpace(created.Status) == "" {
+			created.Status = StatusActive
+		}
+		if created.Group == nil {
+			copied := bundle.Group
+			created.Group = &copied
+		}
+		bundle.Keys = append(bundle.Keys, *created)
+		up.Keys = append(up.Keys, *created)
+	}
 }
 
 func mergeDiscoveredGroup(dst, src UpstreamSyncGroup) UpstreamSyncGroup {
@@ -684,7 +813,27 @@ func (s *UpstreamSyncService) rememberUpstreamStatus(ctx context.Context, upstre
 	}
 	if patch.LastSyncAt != nil {
 		prev.PendingSafe = patch.PendingSafe
+		prev.PendingText = patch.PendingText
 		prev.PendingManual = patch.PendingManual
+	}
+	if patch.ReplacePendingModels {
+		if patch.PendingModels == nil {
+			prev.PendingModels = []UpstreamSyncPendingModel{}
+		} else {
+			prev.PendingModels = patch.PendingModels
+		}
+	}
+	if patch.TouchFailure {
+		prev.ConsecutiveFailures++
+		prev.LastSummary = ""
+		if prev.ConsecutiveFailures >= 2 {
+			prev.AdminNotice = upstreamSyncFailureNotice(prev.ConsecutiveFailures, prev.LastError)
+		}
+	}
+	if patch.TouchSuccess {
+		prev.ConsecutiveFailures = 0
+		prev.AdminNotice = ""
+		prev.LastSummary = patch.LastSummary
 	}
 	if !patch.UpdatedAt.IsZero() {
 		prev.UpdatedAt = patch.UpdatedAt

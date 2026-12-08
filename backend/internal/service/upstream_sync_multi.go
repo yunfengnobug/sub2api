@@ -330,7 +330,11 @@ func applyUpstreamStatus(view *UpstreamSyncConfigView, status *UpstreamSyncUpstr
 	view.LastSyncAt = status.LastSyncAt
 	view.NextRunAt = status.NextRunAt
 	view.PendingSafe = status.PendingSafe
+	view.PendingText = status.PendingText
 	view.PendingManual = status.PendingManual
+	view.ConsecutiveFailures = status.ConsecutiveFailures
+	view.AdminNotice = status.AdminNotice
+	view.LastSummary = status.LastSummary
 }
 
 // SaveUpstream 新增或更新一个上游配置；密码为空表示保留原密码。
@@ -414,7 +418,14 @@ func (s *UpstreamSyncService) SaveUpstream(ctx context.Context, input *UpstreamS
 			cfg.Name = cfg.ID
 		}
 	}
-	cfg.SyncMode = normalizeUpstreamSyncMode(input.SyncMode)
+	// 部分保存若没带 sync_mode，保留原来的 daily / hourly，避免把定时同步静默改回手动。
+	if strings.TrimSpace(input.SyncMode) == "" {
+		if strings.TrimSpace(cfg.SyncMode) == "" {
+			cfg.SyncMode = UpstreamSyncModeManual
+		}
+	} else {
+		cfg.SyncMode = normalizeUpstreamSyncMode(input.SyncMode)
+	}
 	if input.AutoApply != nil {
 		cfg.AutoApply = *input.AutoApply
 	}

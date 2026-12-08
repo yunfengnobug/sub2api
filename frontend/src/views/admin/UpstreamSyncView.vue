@@ -1,6 +1,17 @@
 <template>
   <AppLayout>
-    <div class="space-y-6">
+      <div class="space-y-6">
+      <div
+        v-if="(currentUpstream?.consecutive_failures || 0) >= 2"
+        class="rounded-lg border border-red-300 bg-red-50 p-4 text-sm text-red-700 dark:border-red-800 dark:bg-red-950/40 dark:text-red-200"
+      >
+        {{
+          t('admin.upstreamSync.config.failureNotice', {
+            count: currentUpstream?.consecutive_failures || 0,
+            error: currentUpstream?.last_error || ''
+          })
+        }}
+      </div>
       <!-- 页面标题 -->
       <div class="flex flex-wrap items-start justify-between gap-3">
         <div>
@@ -40,6 +51,9 @@
             >
               {{ t('admin.upstreamSync.config.deleteUpstream') }}
             </button>
+            <span v-if="currentUpstream?.last_error" class="text-sm font-medium text-red-600 dark:text-red-400">
+              {{ t('admin.upstreamSync.config.lastError') }}：{{ currentUpstream.last_error }}
+            </span>
           </div>
         </div>
         <div class="grid gap-4 md:grid-cols-2">
@@ -100,6 +114,30 @@
               {{ recalculating ? t('admin.upstreamSync.config.recalculating') : t('admin.upstreamSync.config.recalculate') }}
             </button>
           </div>
+          <div class="md:col-span-2">
+            <div class="mb-1 flex items-center justify-between gap-2">
+              <span class="text-sm text-gray-600 dark:text-gray-300">{{ t('admin.upstreamSync.config.overrides') }}</span>
+              <button type="button" class="btn btn-secondary" @click="addMarkupOverride">
+                {{ t('admin.upstreamSync.config.addOverride') }}
+              </button>
+            </div>
+            <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.upstreamSync.config.overridesHint') }}</p>
+            <div
+              v-for="(row, index) in configForm.markup_overrides"
+              :key="index"
+              class="mt-2 grid gap-2 md:grid-cols-[10rem_1fr_8rem_auto]"
+            >
+              <select v-model="row.scope" class="input">
+                <option value="platform">{{ t('admin.upstreamSync.config.overridePlatform') }}</option>
+                <option value="model">{{ t('admin.upstreamSync.config.overrideModel') }}</option>
+              </select>
+              <input v-model="row.match" class="input" :placeholder="t('admin.upstreamSync.config.overrideMatch')" />
+              <input v-model.number="row.markup" type="number" min="1" step="0.01" class="input" />
+              <button type="button" class="btn btn-secondary" @click="removeMarkupOverride(index)">
+                {{ t('admin.upstreamSync.config.removeOverride') }}
+              </button>
+            </div>
+          </div>
           <div>
             <label class="mb-1 block text-sm text-gray-600 dark:text-gray-300">
               {{ t('admin.upstreamSync.config.adminLabel') }}
@@ -135,6 +173,16 @@
             <input v-model="configForm.auto_apply" type="checkbox" />
             {{ t('admin.upstreamSync.config.autoApply') }}
           </label>
+          <div
+            v-if="unverifiedPlatforms.length && enablingScheduledSync"
+            class="md:col-span-2 rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-800 dark:border-red-700 dark:bg-red-950/40 dark:text-red-100"
+          >
+            <p>{{ t('admin.upstreamSync.config.unverifiedPlatforms', { platforms: unverifiedPlatforms.join('、') }) }}</p>
+            <label class="mt-2 flex items-center gap-2">
+              <input v-model="unverifiedAck" type="checkbox" />
+              {{ t('admin.upstreamSync.config.unverifiedAck') }}
+            </label>
+          </div>
         </div>
         <div class="mt-4 flex flex-wrap items-center gap-2">
           <button class="btn btn-primary" :disabled="savingConfig" @click="handleSaveUpstream">
@@ -169,6 +217,101 @@
       </section>
 
       <section class="card p-5">
+        <div>
+          <h2 class="text-base font-medium text-gray-900 dark:text-white">
+            {{ t('admin.upstreamSync.pendingPrices.title') }}
+          </h2>
+          <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+            {{ t('admin.upstreamSync.pendingPrices.hint') }}
+          </p>
+          <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+            {{ t('admin.upstreamSync.pendingPrices.example') }}
+          </p>
+        </div>
+        <p v-if="!pendingModels.length" class="mt-3 text-sm text-gray-500 dark:text-gray-400">
+          {{ t('admin.upstreamSync.pendingPrices.empty') }}
+        </p>
+        <div v-else class="mt-3 overflow-x-auto">
+          <table class="min-w-full text-left text-sm">
+            <thead class="text-gray-500 dark:text-gray-400">
+              <tr>
+                <th class="py-2 pr-4">{{ t('admin.upstreamSync.pendingPrices.model') }}</th>
+                <th class="py-2 pr-4">{{ t('admin.upstreamSync.pendingPrices.group') }}</th>
+                <th class="py-2">{{ t('admin.upstreamSync.pendingPrices.channel') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="model in pendingModels"
+                :key="model.upstream_group_id + ':' + model.model"
+                class="border-t border-gray-100 dark:border-gray-800"
+              >
+                <td class="py-2 pr-4 text-gray-900 dark:text-white">{{ model.model }}</td>
+                <td class="py-2 pr-4">{{ model.local_group_name || model.upstream_group_name || '—' }}</td>
+                <td class="py-2">
+                  <span v-if="model.writable" class="text-green-700 dark:text-green-300">
+                    {{ t('admin.upstreamSync.pendingPrices.writable') }}
+                  </span>
+                  <span v-else class="text-amber-700 dark:text-amber-300">
+                    {{ t('admin.upstreamSync.pendingPrices.notWritable') }}
+                  </span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="mt-4">
+          <label class="mb-1 block text-sm text-gray-600 dark:text-gray-300">
+            {{ t('admin.upstreamSync.pendingPrices.document') }}
+          </label>
+          <textarea v-model="priceDocument" class="input min-h-[8rem] w-full font-mono text-xs" />
+          <div class="mt-2 flex flex-wrap items-center gap-2">
+            <label class="btn btn-secondary cursor-pointer">
+              {{ t('admin.upstreamSync.pendingPrices.import') }}
+              <input type="file" accept="application/json,.json,text/plain" class="hidden" @change="importPriceFile" />
+            </label>
+            <button class="btn btn-secondary" :disabled="previewingPrices" @click="handlePreviewPrices">
+              {{ previewingPrices ? t('admin.upstreamSync.pendingPrices.previewing') : t('admin.upstreamSync.pendingPrices.preview') }}
+            </button>
+            <button class="btn btn-primary" :disabled="applyingPrices || !pricePreview?.writable" @click="handleApplyPrices">
+              {{ applyingPrices ? t('admin.upstreamSync.pendingPrices.applying') : t('admin.upstreamSync.pendingPrices.apply') }}
+            </button>
+          </div>
+        </div>
+        <div v-if="pricePreview" class="mt-4 overflow-x-auto">
+          <table class="min-w-full text-left text-sm">
+            <thead class="text-gray-500 dark:text-gray-400">
+              <tr>
+                <th class="py-2 pr-4">{{ t('admin.upstreamSync.pendingPrices.model') }}</th>
+                <th class="py-2 pr-4">{{ t('admin.upstreamSync.pendingPrices.group') }}</th>
+                <th class="py-2 pr-4">{{ t('admin.upstreamSync.pendingPrices.input') }}</th>
+                <th class="py-2 pr-4">{{ t('admin.upstreamSync.pendingPrices.output') }}</th>
+                <th class="py-2 pr-4">{{ t('admin.upstreamSync.pendingPrices.perRequest') }}</th>
+                <th class="py-2">{{ t('admin.upstreamSync.onboard.actionColumn') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="(row, index) in pricePreview.rows"
+                :key="index"
+                class="border-t border-gray-100 dark:border-gray-800"
+              >
+                <td class="py-2 pr-4 text-gray-900 dark:text-white">{{ row.model }}</td>
+                <td class="py-2 pr-4">{{ row.local_group_name || '—' }}</td>
+                <td class="py-2 pr-4">{{ formatPrice(row.input_price) }}</td>
+                <td class="py-2 pr-4">{{ formatPrice(row.output_price) }}</td>
+                <td class="py-2 pr-4">{{ formatPrice(row.per_request_price) }}</td>
+                <td class="py-2" :class="row.status === 'invalid' || row.status === 'failed' ? 'text-red-700 dark:text-red-300' : ''">
+                  {{ pendingPriceStatus(row.status) }}
+                  <span v-if="row.message"> · {{ row.message }}</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card p-5">
         <div class="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 class="text-base font-medium text-gray-900 dark:text-white">
@@ -179,6 +322,15 @@
             </p>
           </div>
           <button class="btn btn-secondary" :disabled="backfilling" @click="handleBackfill">
+            {{ backfilling ? t('admin.upstreamSync.config.backfilling') : t('admin.upstreamSync.config.backfill') }}
+          </button>
+        </div>
+        <div
+          v-if="missingPrefixCount"
+          class="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-950/30 dark:text-amber-100"
+        >
+          <p>{{ t('admin.upstreamSync.config.prefixPrompt', { count: missingPrefixCount }) }}</p>
+          <button class="btn btn-secondary mt-2" :disabled="backfilling" @click="handleBackfill">
             {{ backfilling ? t('admin.upstreamSync.config.backfilling') : t('admin.upstreamSync.config.backfill') }}
           </button>
         </div>
@@ -216,6 +368,9 @@
             <button class="btn btn-secondary" :disabled="loadingPlan" @click="loadPlan">
               {{ loadingPlan ? t('common.loading') : t('admin.upstreamSync.actions.preview') }}
             </button>
+            <button class="btn btn-primary" :disabled="applying" @click="handleApplySafe">
+              {{ applying ? t('admin.upstreamSync.actions.applyingSafe') : t('admin.upstreamSync.actions.applySafe') }}
+            </button>
             <button class="btn btn-secondary" :disabled="applying" @click="runSync('groups')">
               {{ t('admin.upstreamSync.actions.syncGroups') }}
             </button>
@@ -231,24 +386,41 @@
             <button class="btn btn-secondary" :disabled="applying" @click="runSync('plaza')">
               {{ t('admin.upstreamSync.actions.refreshPlaza') }}
             </button>
-            <button class="btn btn-secondary" :disabled="applying" @click="handleApplySafe">
-              {{ applying ? t('admin.upstreamSync.actions.applyingSafe') : t('admin.upstreamSync.actions.applySafe') }}
-            </button>
-            <button class="btn btn-primary" :disabled="applying" @click="runSync('all')">
+            <button class="btn btn-secondary" :disabled="applying" @click="runSync('all')">
               {{ applying ? t('admin.upstreamSync.actions.applying') : t('admin.upstreamSync.actions.syncAll') }}
             </button>
           </div>
         </div>
 
-        <p v-if="currentUpstream" class="mt-3 text-sm text-gray-600 dark:text-gray-300">
-          {{
-            t('admin.upstreamSync.config.statusLine', {
-              last: currentUpstream.last_sync_at || '—',
-              next: currentUpstream.next_run_at || '—',
-              safe: currentUpstream.pending_safe || 0,
-              manual: currentUpstream.pending_manual || 0
-            })
-          }}
+        <div v-if="currentUpstream" class="mt-3 space-y-1 text-sm text-gray-600 dark:text-gray-300">
+          <p>
+            {{
+              t('admin.upstreamSync.config.statusLine', {
+                last: currentUpstream.last_sync_at || '—',
+                next: formatNextRun(currentUpstream)
+              })
+            }}
+          </p>
+          <p>
+            {{
+              t(
+                currentUpstream.auto_apply
+                  ? 'admin.upstreamSync.config.autoPriceApplied'
+                  : 'admin.upstreamSync.config.autoPriceReady',
+                { count: currentUpstream.pending_safe || 0 }
+              )
+            }}
+          </p>
+          <p>{{ t('admin.upstreamSync.config.pendingTextLine', { count: currentUpstream.pending_text || 0 }) }}</p>
+          <p v-if="currentUpstream.pending_manual">
+            {{ t('admin.upstreamSync.config.manualRemaining', { count: currentUpstream.pending_manual }) }}
+          </p>
+          <p v-if="currentUpstream.auto_apply" class="text-xs text-gray-500 dark:text-gray-400">
+            {{ t('admin.upstreamSync.config.pricePolicy') }}
+          </p>
+        </div>
+        <p v-if="currentUpstream?.last_summary" class="mt-1 text-sm text-gray-700 dark:text-gray-200">
+          {{ currentUpstream.last_summary }}
         </p>
 
         <div v-if="plan" class="mt-4 rounded-lg bg-gray-50 p-3 text-sm dark:bg-dark-700">
@@ -344,6 +516,12 @@
                   {{ c.score }}）
                 </option>
               </select>
+              <span
+                v-if="groupDecisions[item.upstream_group_id]?.action.startsWith('bind:')"
+                class="text-xs text-gray-500 dark:text-gray-400"
+              >
+                {{ t('admin.upstreamSync.groups.claimDefault') }}
+              </span>
             </div>
 
             <!-- 上游已消失：选择停用或删除 -->
@@ -388,13 +566,34 @@
               </p>
             </div>
 
-            <!-- 变更明细 -->
-            <ul v-if="item.changes.length" class="mt-3 space-y-1 text-sm text-gray-600 dark:text-gray-300">
-              <li v-for="(c, idx) in item.changes" :key="idx">
-                <code class="text-xs">{{ c.field }}</code>: {{ formatValue(c.from) }} →
-                <strong>{{ formatValue(c.to) }}</strong>
-              </li>
-            </ul>
+            <!-- 变更明细：定价和文案分开显示 -->
+            <div v-if="splitChanges(item.changes).price.length" class="mt-3 rounded-lg border border-sky-200 bg-sky-50/70 p-2 dark:border-sky-800 dark:bg-sky-950/30">
+              <p class="text-xs font-medium text-sky-800 dark:text-sky-200">{{ t('admin.upstreamSync.groups.priceChanges') }}</p>
+              <ul class="mt-1 space-y-1 text-sm text-gray-700 dark:text-gray-200">
+                <li v-for="(c, idx) in splitChanges(item.changes).price" :key="'price-' + idx">
+                  <code class="text-xs">{{ c.field }}</code>: {{ formatValue(c.from) }} →
+                  <strong>{{ formatValue(c.to) }}</strong>
+                </li>
+              </ul>
+            </div>
+            <div v-if="textChangeRows(item).length" class="mt-3 rounded-lg border border-amber-200 bg-amber-50/80 p-2 dark:border-amber-800 dark:bg-amber-950/30">
+              <p class="text-xs font-medium text-amber-800 dark:text-amber-200">{{ t('admin.upstreamSync.groups.textChanges') }}</p>
+              <ul class="mt-1 space-y-1 text-sm text-gray-700 dark:text-gray-200">
+                <li v-for="(c, idx) in textChangeRows(item)" :key="'text-' + idx">
+                  <code class="text-xs">{{ c.field }}</code>: {{ formatValue(c.from) }} →
+                  <strong>{{ formatValue(c.to) }}</strong>
+                </li>
+              </ul>
+            </div>
+            <div v-if="splitChanges(item.changes).other.length" class="mt-3 rounded-lg border border-gray-200 p-2 dark:border-dark-500">
+              <p class="text-xs font-medium text-gray-600 dark:text-gray-300">{{ t('admin.upstreamSync.groups.otherChanges') }}</p>
+              <ul class="mt-1 space-y-1 text-sm text-gray-600 dark:text-gray-300">
+                <li v-for="(c, idx) in splitChanges(item.changes).other" :key="'other-' + idx">
+                  <code class="text-xs">{{ c.field }}</code>: {{ formatValue(c.from) }} →
+                  <strong>{{ formatValue(c.to) }}</strong>
+                </li>
+              </ul>
+            </div>
 
             <ul v-if="item.warnings?.length" class="mt-2 space-y-1 text-sm text-amber-600 dark:text-amber-400">
               <li v-for="(w, i) in item.warnings" :key="i">⚠ {{ w }}</li>
@@ -421,7 +620,7 @@
           >
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <span class="font-medium text-gray-900 dark:text-white">{{ item.upstream_key_name }}</span>
+                <span class="font-medium text-gray-900 dark:text-white">{{ item.customer_name || item.local_account_name || '—' }}</span>
                 <span class="ml-2 rounded px-2 py-0.5 text-xs" :class="actionBadgeClass(item.action)">
                   {{ actionLabel(item.action) }}
                 </span>
@@ -434,6 +633,10 @@
                 {{ t('admin.upstreamSync.groups.include') }}
               </label>
             </div>
+            <p v-if="item.source_label" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.upstreamSync.accounts.sourceLabel') }}: {{ item.source_label }}
+              · {{ t('admin.upstreamSync.accounts.sourceLabelHint') }}
+            </p>
             <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
               <template v-if="item.local_account_id">
                 {{ t('admin.upstreamSync.accounts.local') }}: {{ item.local_account_name }}（#{{
@@ -495,12 +698,15 @@
                 {{ item.changed_models }} {{ t('admin.upstreamSync.pricing.changedModels') }}
               </span>
             </div>
-            <ul v-if="item.changes.length" class="mt-2 max-h-60 space-y-1 overflow-auto text-sm text-gray-600 dark:text-gray-300">
-              <li v-for="(c, idx) in item.changes" :key="idx">
-                <code class="text-xs">{{ c.field }}</code>: {{ formatValue(c.from) }} →
-                <strong>{{ formatValue(c.to) }}</strong>
-              </li>
-            </ul>
+            <div v-if="item.changes.length" class="mt-2 max-h-60 overflow-auto rounded-lg border border-sky-200 bg-sky-50/70 p-2 dark:border-sky-800 dark:bg-sky-950/30">
+              <p class="text-xs font-medium text-sky-800 dark:text-sky-200">{{ t('admin.upstreamSync.groups.priceChanges') }}</p>
+              <ul class="mt-1 space-y-1 text-sm text-gray-700 dark:text-gray-200">
+                <li v-for="(c, idx) in item.changes" :key="idx">
+                  <code class="text-xs">{{ c.field }}</code>: {{ formatValue(c.from) }} →
+                  <strong>{{ formatValue(c.to) }}</strong>
+                </li>
+              </ul>
+            </div>
             <p v-else class="mt-1 text-sm text-gray-500">{{ t('admin.upstreamSync.pricing.noChange') }}</p>
           </div>
         </div>
@@ -644,10 +850,13 @@ import upstreamSyncAPI, {
   type UpstreamSyncConfigView,
   type UpstreamSyncGroupItem,
   type UpstreamSyncLinkView,
+  type UpstreamSyncMarkupOverride,
+  type UpstreamSyncPendingModel,
+  type UpstreamSyncPendingPricePreview,
   type UpstreamSyncPlan,
   type UpstreamSyncTestResult
 } from '@/api/admin/upstreamSync'
-import { mappedGroupShowsPrefixBadge } from '@/views/admin/upstreamSyncDisplay'
+import { mappedGroupShowsPrefixBadge, preferredGroupClaim, unverifiedPlatformNames } from '@/views/admin/upstreamSyncDisplay'
 
 const { t } = useI18n()
 const appStore = useAppStore()
@@ -704,6 +913,7 @@ const configForm = reactive({
   password: '',
   api_keys: '',
   markup: 1.5,
+  markup_overrides: [] as UpstreamSyncMarkupOverride[],
   sync_mode: 'manual' as SyncMode,
   auto_apply: false
 })
@@ -712,12 +922,24 @@ const savingConfig = ref(false)
 const recalculating = ref(false)
 const backfilling = ref(false)
 const links = ref<UpstreamSyncLinkView[]>([])
+const missingPrefixCount = computed(() => links.value.filter((link) => !link.has_prefix).length)
+const pendingModels = ref<UpstreamSyncPendingModel[]>([])
+const priceDocument = ref('')
+const pricePreview = ref<UpstreamSyncPendingPricePreview | null>(null)
+const previewingPrices = ref(false)
+const applyingPrices = ref(false)
 const deletingUpstream = ref(false)
 const testing = ref(false)
 const testResult = ref<UpstreamSyncTestResult | null>(null)
 const smokeTest = ref(true)
 
 const plan = ref<UpstreamSyncPlan | null>(null)
+const unverifiedAck = ref(false)
+const unverifiedPlatforms = computed(() => unverifiedPlatformNames(plan.value?.groups))
+const enablingScheduledSync = computed(() => configForm.sync_mode !== 'manual' || configForm.auto_apply)
+watch([unverifiedPlatforms, () => configForm.sync_mode, () => configForm.auto_apply], () => {
+  unverifiedAck.value = false
+})
 const loadingPlan = ref(false)
 const applying = ref(false)
 const applyResult = ref<UpstreamSyncApplyResult | null>(null)
@@ -798,6 +1020,54 @@ function migrationTargets(item: UpstreamSyncGroupItem) {
   )
 }
 
+function isPriceField(field: string): boolean {
+  const leaf = field.includes('.') ? field.slice(field.lastIndexOf('.') + 1) : field
+  return leaf.includes('price') || leaf === 'rate_multiplier' || leaf === 'billing_mode' || leaf === 'intervals'
+}
+
+function splitChanges(changes: Array<{ field: string; from?: unknown; to?: unknown }>) {
+  const price: typeof changes = []
+  const other: typeof changes = []
+  for (const change of changes || []) {
+    if (isPriceField(change.field)) price.push(change)
+    else other.push(change)
+  }
+  return { price, other }
+}
+
+function textChangeRows(item: UpstreamSyncGroupItem) {
+  const text = item.text
+  if (!text) return []
+  const rows: Array<{ field: string; from: string; to: string }> = []
+  if ((text.current_name || '') !== (text.suggested_name || '') && (text.needs_confirm || text.suggested_name)) {
+    rows.push({ field: 'name', from: text.current_name, to: text.suggested_name })
+  }
+  if (
+    (text.current_description || '') !== (text.suggested_description || '') &&
+    (text.needs_confirm || text.suggested_description)
+  ) {
+    rows.push({ field: 'description', from: text.current_description, to: text.suggested_description })
+  }
+  return rows
+}
+
+function formatNextRun(upstream: { next_run_at?: string; sync_mode?: string } | null | undefined): string {
+  if (!upstream?.next_run_at) return '—'
+  if (upstream.sync_mode !== 'daily') return upstream.next_run_at
+  const date = new Date(upstream.next_run_at)
+  if (Number.isNaN(date.getTime())) return upstream.next_run_at
+  const formatted = new Intl.DateTimeFormat('sv-SE', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23'
+  }).format(date)
+  return t('admin.upstreamSync.config.nextRunShanghai', { time: formatted })
+}
+
 function formatValue(value: unknown): string {
   if (value === null || value === undefined) return '—'
   if (typeof value === 'object') return JSON.stringify(value)
@@ -826,6 +1096,7 @@ function fillConfigForm() {
   configForm.base_url = current?.base_url ?? ''
   configForm.email = current?.email ?? ''
   configForm.markup = current?.markup ?? 1.5
+  configForm.markup_overrides = (current?.markup_overrides || []).map((row) => ({ ...row }))
   configForm.password = ''
   configForm.api_keys = ''
   configForm.sync_mode = asSyncMode(current?.sync_mode)
@@ -840,12 +1111,101 @@ async function loadLinks() {
   }
 }
 
+function addMarkupOverride() {
+  configForm.markup_overrides.push({ scope: 'platform', match: '', markup: configForm.markup || 1.5 })
+}
+
+function removeMarkupOverride(index: number) {
+  configForm.markup_overrides.splice(index, 1)
+}
+
 function onSelectUpstream() {
   fillConfigForm()
   plan.value = null
   applyResult.value = null
   testResult.value = null
+  pricePreview.value = null
   void loadLinks()
+  void loadPendingPrices()
+}
+
+async function loadPendingPrices() {
+  if (!selectedUpstreamId.value) {
+    pendingModels.value = []
+    return
+  }
+  try {
+    const list = await upstreamSyncAPI.listPendingPrices(selectedUpstreamId.value)
+    pendingModels.value = list.models || []
+  } catch {
+    pendingModels.value = []
+  }
+}
+
+function formatPrice(value: number | undefined) {
+  if (value === null || value === undefined || Number.isNaN(value)) return '—'
+  return String(value)
+}
+
+function pendingPriceStatus(status: string) {
+  switch (status) {
+    case 'write':
+      return t('admin.upstreamSync.pendingPrices.statusWrite')
+    case 'applied':
+      return t('admin.upstreamSync.pendingPrices.statusApplied')
+    case 'invalid':
+      return t('admin.upstreamSync.pendingPrices.statusInvalid')
+    case 'missing_channel':
+      return t('admin.upstreamSync.pendingPrices.statusMissing')
+    case 'unknown_model':
+      return t('admin.upstreamSync.pendingPrices.statusUnknown')
+    case 'failed':
+      return t('admin.upstreamSync.pendingPrices.statusFailed')
+    default:
+      return status
+  }
+}
+
+function importPriceFile(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  const reader = new FileReader()
+  reader.onload = () => {
+    priceDocument.value = String(reader.result || '')
+    pricePreview.value = null
+  }
+  reader.readAsText(file)
+}
+
+async function handlePreviewPrices() {
+  previewingPrices.value = true
+  try {
+    pricePreview.value = await upstreamSyncAPI.previewPendingPrices(selectedUpstreamId.value || undefined, priceDocument.value)
+  } catch (error: any) {
+    pricePreview.value = null
+    appStore.showError(error?.message || t('admin.upstreamSync.pendingPrices.previewFailed'))
+  } finally {
+    previewingPrices.value = false
+  }
+}
+
+async function handleApplyPrices() {
+  if (!pricePreview.value?.writable) {
+    appStore.showError(t('admin.upstreamSync.pendingPrices.nothingToWrite'))
+    return
+  }
+  applyingPrices.value = true
+  try {
+    pricePreview.value = await upstreamSyncAPI.applyPendingPrices(selectedUpstreamId.value || undefined, priceDocument.value)
+    appStore.showSuccess(t('admin.upstreamSync.pendingPrices.applied', { count: pricePreview.value.applied || 0 }))
+    await loadPendingPrices()
+  } catch (error: any) {
+    appStore.showError(error?.message || t('admin.upstreamSync.pendingPrices.applyFailed'))
+  } finally {
+    applyingPrices.value = false
+  }
 }
 
 async function handleBackfill() {
@@ -873,6 +1233,7 @@ function startNewUpstream() {
   configForm.base_url = ''
   configForm.email = ''
   configForm.markup = 1.5
+  configForm.markup_overrides = []
   configForm.password = ''
   configForm.api_keys = ''
   configForm.sync_mode = 'manual'
@@ -901,6 +1262,10 @@ async function handleOnboarded(upstreamId: string) {
 }
 
 async function handleSaveUpstream() {
+  if (enablingScheduledSync.value && unverifiedPlatforms.value.length && !unverifiedAck.value) {
+    appStore.showError(t('admin.upstreamSync.config.unverifiedAckRequired'))
+    return
+  }
   savingConfig.value = true
   try {
     const apiKeys = listedAPIKeys(configForm.api_keys)
@@ -914,6 +1279,7 @@ async function handleSaveUpstream() {
       password: configForm.password || undefined,
       ...(apiKeys.length ? { api_keys: apiKeys } : {}),
       markup: configForm.markup,
+      markup_overrides: configForm.markup_overrides,
       sync_mode: configForm.sync_mode,
       auto_apply: configForm.auto_apply
     })
@@ -967,13 +1333,16 @@ function seedDecisions(data: UpstreamSyncPlan) {
     // 删除类动作默认不勾选：破坏性操作必须显式确认。
     const unmapped = item.action === 'unmapped'
     const readOnly = item.action === 'unsupported' || item.action === 'missing'
+    const claim = unmapped ? preferredGroupClaim(item.candidates) : null
     groupDecisions[item.upstream_group_id] = {
-      selected: !readOnly && (item.action === 'create' || item.action === 'update'),
-      action: unmapped ? 'skip' : readOnly ? 'skip' : item.action,
-      localGroupId: item.local_group_id,
-      name: item.text.suggested_name || item.text.current_name || item.text.upstream_name,
-      description: item.text.suggested_description || item.text.current_description || '',
-      isExclusive: item.is_exclusive,
+      selected: !readOnly && (item.action === 'create' || item.action === 'update' || !!claim),
+      action: claim ? 'bind:' + claim.local_group_id : unmapped ? 'skip' : readOnly ? 'skip' : item.action,
+      localGroupId: claim ? claim.local_group_id : item.local_group_id,
+      name: claim ? claim.name : item.text.suggested_name || item.text.current_name || item.text.upstream_name,
+      description: claim
+        ? claim.description || ''
+        : item.text.suggested_description || item.text.current_description || '',
+      isExclusive: claim ? !!claim.is_exclusive : item.is_exclusive,
       confirmText: false,
       migrateToGroupId: null
     }
@@ -1030,8 +1399,13 @@ function onGroupActionChange(item: UpstreamSyncGroupItem) {
 async function handleRecalculate() {
   recalculating.value = true
   try {
-    const data = await upstreamSyncAPI.recalculate(selectedUpstreamId.value || undefined, configForm.markup)
+    const data = await upstreamSyncAPI.recalculate(
+      selectedUpstreamId.value || undefined,
+      configForm.markup,
+      configForm.markup_overrides
+    )
     plan.value = data
+    if (data.pending_models) pendingModels.value = data.pending_models
     seedDecisions(data)
   } catch (error: any) {
     appStore.showError(error?.message || t('admin.upstreamSync.plan.loadFailed'))
@@ -1045,6 +1419,7 @@ async function loadPlan() {
   try {
     const data = await upstreamSyncAPI.preview(selectedUpstreamId.value || undefined)
     plan.value = data
+    if (data.pending_models) pendingModels.value = data.pending_models
     seedDecisions(data)
   } catch (error: any) {
     appStore.showError(error?.message || t('admin.upstreamSync.plan.loadFailed'))
@@ -1204,6 +1579,9 @@ watch(
 )
 
 onMounted(() => {
-  void loadUpstreams().then(() => loadLinks())
+  void loadUpstreams().then(() => {
+    void loadLinks()
+    void loadPendingPrices()
+  })
 })
 </script>
