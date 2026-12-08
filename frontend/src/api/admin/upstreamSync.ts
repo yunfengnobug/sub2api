@@ -28,6 +28,7 @@ export interface UpstreamSyncConfigView {
   updated_at: string
   sync_mode?: string
   auto_apply?: boolean
+  overwrite_group_names?: boolean
   plaza_enabled?: boolean
   pricing_source?: string
   auth_ok?: boolean
@@ -55,6 +56,7 @@ export interface UpstreamSyncConfigInput {
   markup_overrides?: UpstreamSyncMarkupOverride[]
   sync_mode?: 'manual' | 'daily' | 'hourly'
   auto_apply?: boolean
+  overwrite_group_names?: boolean
 }
 
 export interface UpstreamSyncUser {

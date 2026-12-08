@@ -18,6 +18,8 @@ describe('unified upstream admin entry', () => {
     expect(page).toContain("runSync('all')")
     expect(page).toContain('configForm.sync_mode')
     expect(page).toContain('configForm.auto_apply')
+    expect(page).toContain('configForm.overwrite_group_names')
+    expect(page).toContain('overwriteGroupNamesHint')
     expect(dialog).toContain('easyUpstreamAPI.onboard')
     expect(dialog).toContain('easyUpstreamAPI.confirm')
     expect(dialog).toContain('pricingPending')
