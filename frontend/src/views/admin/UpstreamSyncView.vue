@@ -173,6 +173,15 @@
             <input v-model="configForm.auto_apply" type="checkbox" />
             {{ t('admin.upstreamSync.config.autoApply') }}
           </label>
+          <div class="md:col-span-2">
+            <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+              <input v-model="configForm.overwrite_group_names" type="checkbox" />
+              {{ t('admin.upstreamSync.config.overwriteGroupNames') }}
+            </label>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.upstreamSync.config.overwriteGroupNamesHint') }}
+            </p>
+          </div>
           <div
             v-if="unverifiedPlatforms.length && enablingScheduledSync"
             class="md:col-span-2 rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-800 dark:border-red-700 dark:bg-red-950/40 dark:text-red-100"
@@ -417,6 +426,15 @@
           </p>
           <p v-if="currentUpstream.auto_apply" class="text-xs text-gray-500 dark:text-gray-400">
             {{ t('admin.upstreamSync.config.pricePolicy') }}
+          </p>
+          <p class="text-xs text-gray-500 dark:text-gray-400">
+            {{
+              t(
+                currentUpstream.overwrite_group_names
+                  ? 'admin.upstreamSync.config.overwriteNamesOn'
+                  : 'admin.upstreamSync.config.overwriteNamesOff'
+              )
+            }}
           </p>
         </div>
         <p v-if="currentUpstream?.last_summary" class="mt-1 text-sm text-gray-700 dark:text-gray-200">
@@ -915,7 +933,8 @@ const configForm = reactive({
   markup: 1.5,
   markup_overrides: [] as UpstreamSyncMarkupOverride[],
   sync_mode: 'manual' as SyncMode,
-  auto_apply: false
+  auto_apply: false,
+  overwrite_group_names: false
 })
 const showOnboard = ref(false)
 const savingConfig = ref(false)
@@ -1101,6 +1120,7 @@ function fillConfigForm() {
   configForm.api_keys = ''
   configForm.sync_mode = asSyncMode(current?.sync_mode)
   configForm.auto_apply = current?.auto_apply ?? false
+  configForm.overwrite_group_names = current?.overwrite_group_names ?? false
 }
 
 async function loadLinks() {
@@ -1238,6 +1258,7 @@ function startNewUpstream() {
   configForm.api_keys = ''
   configForm.sync_mode = 'manual'
   configForm.auto_apply = false
+  configForm.overwrite_group_names = false
   plan.value = null
   applyResult.value = null
   testResult.value = null
@@ -1281,7 +1302,8 @@ async function handleSaveUpstream() {
       markup: configForm.markup,
       markup_overrides: configForm.markup_overrides,
       sync_mode: configForm.sync_mode,
-      auto_apply: configForm.auto_apply
+      auto_apply: configForm.auto_apply,
+      overwrite_group_names: configForm.overwrite_group_names
     })
     configForm.password = ''
     configForm.api_keys = ''
@@ -1338,7 +1360,11 @@ function seedDecisions(data: UpstreamSyncPlan) {
       selected: !readOnly && (item.action === 'create' || item.action === 'update' || !!claim),
       action: claim ? 'bind:' + claim.local_group_id : unmapped ? 'skip' : readOnly ? 'skip' : item.action,
       localGroupId: claim ? claim.local_group_id : item.local_group_id,
-      name: claim ? claim.name : item.text.suggested_name || item.text.current_name || item.text.upstream_name,
+      name: claim
+        ? claim.name
+        : unmapped
+          ? item.text.suggested_name || item.text.upstream_name
+          : item.text.suggested_name || item.text.current_name || '',
       description: claim
         ? claim.description || ''
         : item.text.suggested_description || item.text.current_description || '',

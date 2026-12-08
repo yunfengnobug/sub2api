@@ -429,6 +429,9 @@ func (s *UpstreamSyncService) SaveUpstream(ctx context.Context, input *UpstreamS
 	if input.AutoApply != nil {
 		cfg.AutoApply = *input.AutoApply
 	}
+	if input.OverwriteGroupNames != nil {
+		cfg.OverwriteGroupNames = *input.OverwriteGroupNames
+	}
 	if overrides, err := normalizeMarkupOverrides(input.MarkupOverrides); err != nil {
 		return nil, err
 	} else if input.MarkupOverrides != nil {
@@ -579,20 +582,21 @@ func configView(cfg *UpstreamSyncConfig) *UpstreamSyncConfigView {
 		mode = UpstreamSyncModeManual
 	}
 	return &UpstreamSyncConfigView{
-		ID:              cfg.ID,
-		Name:            cfg.Name,
-		Prefix:          cfg.Prefix,
-		AdminLabel:      cfg.AdminLabel,
-		BaseURL:         cfg.BaseURL,
-		Email:           cfg.Email,
-		HasPassword:     strings.TrimSpace(cfg.PasswordCipher) != "",
-		HasAPIKey:       len(cfg.APIKeys) > 0,
-		APIKeyCount:     len(cfg.APIKeys),
-		Markup:          markup,
-		MarkupOverrides: cfg.MarkupOverrides,
-		SyncMode:        mode,
-		AutoApply:       cfg.AutoApply,
-		UpdatedAt:       cfg.UpdatedAt,
+		ID:                  cfg.ID,
+		Name:                cfg.Name,
+		Prefix:              cfg.Prefix,
+		AdminLabel:          cfg.AdminLabel,
+		BaseURL:             cfg.BaseURL,
+		Email:               cfg.Email,
+		HasPassword:         strings.TrimSpace(cfg.PasswordCipher) != "",
+		HasAPIKey:           len(cfg.APIKeys) > 0,
+		APIKeyCount:         len(cfg.APIKeys),
+		Markup:              markup,
+		MarkupOverrides:     cfg.MarkupOverrides,
+		SyncMode:            mode,
+		AutoApply:           cfg.AutoApply,
+		OverwriteGroupNames: cfg.OverwriteGroupNames,
+		UpdatedAt:           cfg.UpdatedAt,
 	}
 }
 

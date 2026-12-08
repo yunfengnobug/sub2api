@@ -3,7 +3,7 @@ package service
 import "strings"
 
 // upstreamSyncAutoCounts 把自动改价和待确认文案分开计数。
-// 倍率与标价仍会写入，文案保持原样，直到管理员确认。
+// 倍率与标价仍会写入。描述保持原样。分组名只补缺失前缀，除非档案选择覆盖。
 type upstreamSyncAutoCounts struct {
 	AutoPrice   int
 	PendingText int
@@ -13,7 +13,8 @@ type upstreamSyncAutoCounts struct {
 // buildSafeAutoApply 选出可以自动写入的差异。
 //
 // 可以自动做的：已映射分组的倍率与标价、有标价的新模型、Key 轮换和地址修正。
-// 文案不覆盖。下线模型、新建、删除、停用、未适配平台和新账号仍留给人工。
+// 描述不覆盖。分组名默认保留本地名称，只补缺失的前缀；只有档案打开了覆盖本地分组名，才会改成带前缀的上游原名。
+// 下线模型、新建、删除、停用、未适配平台和新账号仍留给人工。
 func buildSafeAutoApply(plan *UpstreamSyncPlan) (*UpstreamSyncApplyRequest, upstreamSyncAutoCounts) {
 	off := false
 	req := &UpstreamSyncApplyRequest{SmokeTest: &off}
@@ -48,11 +49,15 @@ func buildSafeAutoApply(plan *UpstreamSyncPlan) (*UpstreamSyncApplyRequest, upst
 			if item.Action == "unchanged" && !syncModels && !syncPricing {
 				continue
 			}
+			name := strings.TrimSpace(item.Text.SuggestedName)
+			if name == "" {
+				name = strings.TrimSpace(item.Text.CurrentName)
+			}
 			req.Groups = append(req.Groups, UpstreamSyncGroupDecision{
 				UpstreamGroupID: item.UpstreamGroupID,
 				Action:          "update",
 				LocalGroupID:    item.LocalGroupID,
-				Name:            strings.TrimSpace(item.Text.CurrentName),
+				Name:            name,
 				Description:     item.Text.CurrentDescription,
 				SyncModels:      syncModels,
 				SyncPricing:     syncPricing,

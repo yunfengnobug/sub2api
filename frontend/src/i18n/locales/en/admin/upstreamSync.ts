@@ -40,6 +40,11 @@ export default {
       nextRunShanghai: '{time} (Shanghai time)',
       syncHourly: 'Hourly',
       autoApply: 'On the schedule, apply safe price, model, and key changes automatically',
+      overwriteGroupNames: 'Overwrite local group names with the upstream name when syncing',
+      overwriteGroupNamesHint:
+        'Off by default. Off keeps names you edited by hand. If the prefix is missing, sync only adds [prefix] and leaves the rest unchanged. On replaces mapped group names with [prefix] plus the upstream name. The next sync, including the schedule, follows this after you save.',
+      overwriteNamesOff: 'This sync keeps local group names and only adds the prefix when it is missing.',
+      overwriteNamesOn: 'This sync replaces mapped group names with [prefix] plus the upstream name.',
       apiKeys: 'API keys',
       apiKeysHint:
         'One key per line. These keys can be used with a login to read the model catalog. Leave this empty to keep the saved keys; a new list replaces them. Keys are never shown to customers.',
@@ -70,7 +75,8 @@ export default {
       autoPriceReady: 'Prices that can update automatically: {count}',
       pendingTextLine: 'Copy still waiting for confirmation: {count}',
       manualRemaining: '{count} item(s) still need a person (new groups, disables, removed models, or new accounts)',
-      pricePolicy: 'Rates and list prices are written automatically. Names and descriptions stay as they are until the copy is confirmed.',
+      pricePolicy:
+        'Rates and list prices are written automatically. Group names stay as they are, and a missing prefix is added in front of the current name. Descriptions stay until the copy is confirmed.',
       unverifiedPlatforms:
         'These platforms were inferred from the protocol and are not production-verified: {platforms}. Sync can continue, and the existing API path suffix stays as it is. Do not treat them as verified.',
       unverifiedAck: 'I understand these platforms are not production-verified and still want to enable sync',

@@ -546,27 +546,38 @@ func buildGroupItem(
 	}
 
 	// 新建分组的建议名统一带上游前缀，多上游并存时才分得清来源。
+	// 已映射分组不走这条：默认保留本地名称，只补缺失的前缀。
 	suggestedName := upstreamSyncPrefixedName(cfg.Prefix, bundle.Group.Name)
 	suggestedDesc := upstreamSyncPriceText(bundle.Models, item.TargetRate)
 	if localGroup != nil {
+		mappedName := upstreamSyncMappedGroupName(cfg.Prefix, localGroup.Name, bundle.Group.Name, cfg.BaseURL, cfg.OverwriteGroupNames)
 		item.CurrentRate = &localGroup.RateMultiplier
 		item.IsExclusive = localGroup.IsExclusive
 		item.Text = UpstreamSyncText{
-			SuggestedName:        localGroup.Name,
+			SuggestedName:        mappedName,
 			SuggestedDescription: localGroup.Description,
 			CurrentName:          localGroup.Name,
 			CurrentDescription:   localGroup.Description,
 			UpstreamName:         bundle.Group.Name,
 			UpstreamDescription:  bundle.Group.Description,
 		}
+		if cfg.OverwriteGroupNames {
+			if _, ok := upstreamSyncUpstreamGroupDisplayName(cfg.Prefix, bundle.Group.Name, cfg.BaseURL); !ok && strings.TrimSpace(bundle.Group.Name) != "" {
+				item.Warnings = append(item.Warnings, "上游原名不能写入用户可见的分组名，已保留本地名称")
+			}
+		}
 		item.Changes = diffGroupFields(localGroup, bundle, item.TargetRate)
-		if len(item.Changes) == 0 {
+		nameChanged := strings.TrimSpace(mappedName) != strings.TrimSpace(localGroup.Name)
+		if len(item.Changes) == 0 && !nameChanged {
 			item.Action = "unchanged"
 		} else {
 			item.Action = "update"
 			// 倍率或定价变化会让旧的价格文案失真，必须人工确认。
-			item.Text.NeedsConfirm = true
-			item.Text.SuggestedDescription = suggestedDesc
+			// 只补前缀或按档案覆盖名称时，不额外要求确认文案。
+			if len(item.Changes) > 0 {
+				item.Text.NeedsConfirm = true
+				item.Text.SuggestedDescription = suggestedDesc
+			}
 		}
 		if suggestedDesc == "" {
 			item.Text.SuggestedDescription = localGroup.Description
@@ -1677,13 +1688,22 @@ func (s *UpstreamSyncService) applyGroupDecision(
 			return outcome
 		}
 
-		name := group.Name
+		name, operatorEdited := resolveMappedGroupUpdateName(cfg, group.Name, bundle.Group.Name, decision)
 		description := group.Description
+		nameNote := ""
 		if decision.ConfirmText {
-			if trimmed := strings.TrimSpace(decision.Name); trimmed != "" {
-				name = trimmed
-			}
 			description = decision.Description
+		}
+		if strings.TrimSpace(name) != strings.TrimSpace(group.Name) {
+			if dup := findLocalGroupByName(local, name); dup != nil && dup.ID != group.ID {
+				if operatorEdited {
+					outcome.Status = "failed"
+					outcome.Message = fmt.Sprintf("本地已存在同名分组「%s」（ID %d），请改名后再同步", dup.Name, dup.ID)
+					return outcome
+				}
+				name = group.Name
+				nameNote = "本地已有同名分组，已保留原名"
+			}
 		}
 		if leaks := detectUpstreamSyncLeaks(name+" "+description, cfg.BaseURL); len(leaks) > 0 {
 			outcome.Status = "failed"
@@ -1695,6 +1715,12 @@ func (s *UpstreamSyncService) applyGroupDecision(
 			outcome.Status = "applied"
 			outcome.LocalID = &group.ID
 			outcome.Message = fmt.Sprintf("演练：将更新分组「%s」（倍率 %.4f → %.4f）", group.Name, group.RateMultiplier, targetRate)
+			if strings.TrimSpace(name) != strings.TrimSpace(group.Name) {
+				outcome.Message += fmt.Sprintf("，名称改为「%s」", name)
+			}
+			if nameNote != "" {
+				outcome.Message += "（" + nameNote + "）"
+			}
 			return outcome
 		}
 
@@ -1737,9 +1763,23 @@ func (s *UpstreamSyncService) applyGroupDecision(
 		link.MissingSince = time.Time{}
 		link.UpdatedAt = time.Now()
 
+		if strings.TrimSpace(name) != strings.TrimSpace(group.Name) {
+			if ch := local.channelByGroup[group.ID]; ch != nil && strings.TrimSpace(ch.Name) == strings.TrimSpace(group.Name) && s.channelSvc != nil {
+				if _, err := s.channelSvc.Update(ctx, ch.ID, &UpdateChannelInput{Name: name}); err != nil {
+					if nameNote != "" {
+						nameNote += "；"
+					}
+					nameNote += "分组已改名，渠道改名失败：" + err.Error()
+				}
+			}
+		}
+
 		outcome.Status = "applied"
 		outcome.LocalID = &updated.ID
 		outcome.Message = "已更新分组「" + updated.Name + "」"
+		if nameNote != "" {
+			outcome.Message += "（" + nameNote + "）"
+		}
 		outcome.Message += upstreamSyncSkippedPricingSuffix(bundle)
 		return outcome
 

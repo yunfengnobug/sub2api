@@ -35,6 +35,11 @@ export default {
       nextRunShanghai: '{time}（上海时间）',
       syncHourly: '每小时同步',
       autoApply: '定时同步时，自动应用安全的价格、模型和 Key 变更',
+      overwriteGroupNames: '同步时用上游原名覆盖本地分组名',
+      overwriteGroupNamesHint:
+        '默认关闭。关闭后保留手动改过的分组名；如果还没有前缀，同步只会补上 [前缀]，后面的文字保持不变。打开后，已映射分组会改成 [前缀] 加上游原名。保存后，下次同步（含定时同步）按这个选择执行。',
+      overwriteNamesOff: '本次同步保留本地分组名，只给缺少前缀的名称补上前缀。',
+      overwriteNamesOn: '本次同步会用 [前缀] 加上游原名覆盖已映射分组的名称。',
       apiKeys: 'API Key',
       apiKeysHint: '每行一把。可以和登录账号一起用来读取模型目录。留空表示保留已保存的 Key，填写后会替换。Key 不会展示给用户。',
       apiKeysKept: '已保存 {count} 把，留空则不修改',
@@ -64,7 +69,7 @@ export default {
       autoPriceReady: '可自动改价 {count} 项',
       pendingTextLine: '仍待确认文案 {count} 项',
       manualRemaining: '另有 {count} 项需人工处理（新建、停用、下线模型或新账号）',
-      pricePolicy: '倍率和标价会自动写入；名称和描述保持原样，直到确认文案。',
+      pricePolicy: '倍率和标价会自动写入。分组名默认保留，缺前缀时只补上前缀；描述保持原样，直到确认文案。',
       unverifiedPlatforms:
         '这些平台的转发参数按协议推断，还没有生产实测：{platforms}。同步可以继续，接口路径后缀保持原样。不要把它们当成已经验证。',
       unverifiedAck: '我了解这些平台尚未生产实测，仍要开启同步',

@@ -70,25 +70,29 @@ type UpstreamSyncConfig struct {
 	MarkupOverrides []UpstreamSyncMarkupOverride `json:"markup_overrides,omitempty"`
 	SyncMode        string                       `json:"sync_mode,omitempty"`
 	AutoApply       bool                         `json:"auto_apply,omitempty"`
-	UpdatedAt       time.Time                    `json:"updated_at"`
+	// OverwriteGroupNames 为 true 时，同步已映射分组会把本地名称改成「[前缀] + 上游原名」。
+	// 默认 false：保留本地名称，只给缺少前缀的名称补上前缀。
+	OverwriteGroupNames bool      `json:"overwrite_group_names,omitempty"`
+	UpdatedAt           time.Time `json:"updated_at"`
 }
 
 // UpstreamSyncConfigView 返回给前端的配置（绝不下发密码或 API Key 明文）。
 type UpstreamSyncConfigView struct {
-	ID              string                       `json:"id"`
-	Name            string                       `json:"name"`
-	Prefix          string                       `json:"prefix"`
-	AdminLabel      string                       `json:"admin_label,omitempty"`
-	BaseURL         string                       `json:"base_url"`
-	Email           string                       `json:"email"`
-	HasPassword     bool                         `json:"has_password"`
-	HasAPIKey       bool                         `json:"has_api_key"`
-	APIKeyCount     int                          `json:"api_key_count"`
-	Markup          float64                      `json:"markup"`
-	MarkupOverrides []UpstreamSyncMarkupOverride `json:"markup_overrides,omitempty"`
-	SyncMode        string                       `json:"sync_mode"`
-	AutoApply       bool                         `json:"auto_apply"`
-	UpdatedAt       time.Time                    `json:"updated_at"`
+	ID                  string                       `json:"id"`
+	Name                string                       `json:"name"`
+	Prefix              string                       `json:"prefix"`
+	AdminLabel          string                       `json:"admin_label,omitempty"`
+	BaseURL             string                       `json:"base_url"`
+	Email               string                       `json:"email"`
+	HasPassword         bool                         `json:"has_password"`
+	HasAPIKey           bool                         `json:"has_api_key"`
+	APIKeyCount         int                          `json:"api_key_count"`
+	Markup              float64                      `json:"markup"`
+	MarkupOverrides     []UpstreamSyncMarkupOverride `json:"markup_overrides,omitempty"`
+	SyncMode            string                       `json:"sync_mode"`
+	AutoApply           bool                         `json:"auto_apply"`
+	OverwriteGroupNames bool                         `json:"overwrite_group_names"`
+	UpdatedAt           time.Time                    `json:"updated_at"`
 	// 运行状态（来自 upstream_sync_status，可能为空）。
 	PlazaEnabled             *bool      `json:"plaza_enabled,omitempty"`
 	AvailableChannelsEnabled *bool      `json:"available_channels_enabled,omitempty"`
@@ -121,6 +125,8 @@ type UpstreamSyncConfigInput struct {
 	MarkupOverrides []UpstreamSyncMarkupOverride `json:"markup_overrides"`
 	SyncMode        string                       `json:"sync_mode"`
 	AutoApply       *bool                        `json:"auto_apply"`
+	// OverwriteGroupNames 为空表示保留原设置。显式 false 才会关掉覆盖。
+	OverwriteGroupNames *bool `json:"overwrite_group_names"`
 }
 
 // UpstreamSyncUpstreamStatus 单个上游最近一次探测与定时同步的结果。
