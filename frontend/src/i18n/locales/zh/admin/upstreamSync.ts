@@ -117,7 +117,7 @@ export default {
       title: '待核价',
       hint: '按模型粘贴或导入 JSON。预览确认后，写入对应渠道的标价。分组倍率保持不变。空价格和 0 不会写入。',
       example:
-        '示例：{"gpt-4.1":{"input_per_million":2,"output_per_million":8},"dall-e-3":{"billing_mode":"per_request","per_request_price":0.04}}。input_per_million 会换算成渠道使用的每 token 标价。',
+        `示例：{'{"gpt-4.1":{"input_per_million":2,"output_per_million":8},"dall-e-3":{"billing_mode":"per_request","per_request_price":0.04}}'}。input_per_million 会换算成渠道使用的每 token 标价。`,
       empty: '当前没有待核价模型。拉取差异后，缺少标价的模型会出现在这里。',
       model: '模型',
       group: '分组',
