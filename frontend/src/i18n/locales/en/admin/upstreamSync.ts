@@ -128,7 +128,7 @@ export default {
       title: 'Prices to fill in',
       hint: 'Paste or import JSON by model. After preview, the numbers are written as channel list prices. Group rates stay as they are. Empty and zero prices are refused.',
       example:
-        'Example: {"gpt-4.1":{"input_per_million":2,"output_per_million":8},"dall-e-3":{"billing_mode":"per_request","per_request_price":0.04}}. input_per_million is converted to the per-token list price stored on the channel.',
+        `Example: {'{"gpt-4.1":{"input_per_million":2,"output_per_million":8},"dall-e-3":{"billing_mode":"per_request","per_request_price":0.04}}'}. input_per_million is converted to the per-token list price stored on the channel.`,
       empty: 'No models are waiting for a price. After a diff, models without a list price show up here.',
       model: 'Model',
       group: 'Group',
